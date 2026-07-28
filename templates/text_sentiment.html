@@ -1,0 +1,105 @@
+{% extends "base.html" %}
+
+{% block title %}Text Sentiment Analysis | SentimentAI{% endblock %}
+{% block page_heading %}Text Sentiment Analysis{% endblock %}
+
+{% block content %}
+
+<div class="row g-4">
+
+    <!-- ===================== INPUT PANEL ===================== -->
+    <div class="col-lg-6">
+        <div class="card-panel">
+            <div class="d-flex justify-content-between align-items-center mb-3">
+                <h5 class="mb-0"><i class="bi bi-chat-square-text-fill me-2"></i>Enter Text</h5>
+                <button id="useTranscriptionBtn" class="btn btn-outline-info btn-sm">
+                    <i class="bi bi-mic-fill"></i> Use Transcribed Text
+                </button>
+            </div>
+
+            <textarea id="textInput" class="form-control text-area-custom" rows="8"
+                placeholder="Type or paste text here to analyze its sentiment... (max 2000 characters)"
+                maxlength="2000"></textarea>
+
+            <div class="d-flex justify-content-between align-items-center mt-2">
+                <span id="charCount" class="text-muted small">0 / 2000</span>
+                <button id="analyzeTextBtn" class="btn btn-primary">
+                    <i class="bi bi-cpu-fill"></i> Analyze Sentiment
+                </button>
+            </div>
+
+            <div id="textAnalyzeError" class="alert alert-danger mt-3 d-none"></div>
+
+            <div id="textAnalyzingSpinner" class="text-center mt-4 d-none">
+                <div class="spinner-border text-info" role="status"></div>
+                <p class="text-muted small mt-2">Running DistilBERT sentiment classification...</p>
+            </div>
+
+            <!-- Sample text chips for quick demo -->
+            <div class="mt-4">
+                <div class="text-muted small mb-2">Quick samples for demo:</div>
+                <div class="d-flex flex-wrap gap-2">
+                    <button class="chip-btn sample-text-btn" data-text="I absolutely loved this experience, it exceeded all my expectations!">😄 Positive example</button>
+                    <button class="chip-btn sample-text-btn" data-text="This was one of the most frustrating and disappointing days of my life.">😞 Negative example</button>
+                    <button class="chip-btn sample-text-btn" data-text="The meeting is scheduled for 3 PM tomorrow in the main conference room.">😐 Neutral example</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- ===================== RESULTS PANEL ===================== -->
+    <div class="col-lg-6">
+        <div class="card-panel">
+            <h5 class="mb-3"><i class="bi bi-graph-up-arrow me-2"></i>Sentiment Result</h5>
+
+            <div id="textResultEmpty" class="text-muted text-center py-5">
+                <i class="bi bi-arrow-left-circle fs-2 d-block mb-2"></i>
+                Enter text and click "Analyze Sentiment" to see results.
+            </div>
+
+            <div id="textResultContent" class="d-none">
+                <div class="text-center mb-4">
+                    <div id="sentimentEmoji" class="emotion-emoji">😐</div>
+                    <div id="sentimentLabel" class="emotion-label">--</div>
+                    <div id="sentimentConfidence" class="confidence-text">Confidence: --%</div>
+                </div>
+
+                <div class="mb-3">
+                    <div class="d-flex justify-content-between small mb-1">
+                        <span><i class="bi bi-emoji-smile text-success"></i> POSITIVE</span>
+                        <span id="positivePercent">0%</span>
+                    </div>
+                    <div class="progress custom-progress mb-2">
+                        <div id="positiveBar" class="progress-bar bg-success" style="width:0%"></div>
+                    </div>
+
+                    <div class="d-flex justify-content-between small mb-1">
+                        <span><i class="bi bi-emoji-frown text-danger"></i> NEGATIVE</span>
+                        <span id="negativePercent">0%</span>
+                    </div>
+                    <div class="progress custom-progress">
+                        <div id="negativeBar" class="progress-bar bg-danger" style="width:0%"></div>
+                    </div>
+                </div>
+
+                <hr>
+
+                <div class="d-flex justify-content-between align-items-center">
+                    <span class="text-muted small">Mapped unified emotion (for fusion):</span>
+                    <span id="unifiedEmotionBadge" class="badge bg-info">--</span>
+                </div>
+
+                <a href="{{ url_for('explain.explain_page') }}" class="btn btn-outline-warning btn-sm w-100 mt-3">
+                    <i class="bi bi-lightbulb-fill"></i> Explain This Prediction (SHAP/LIME)
+                </a>
+            </div>
+        </div>
+    </div>
+
+</div>
+
+{% endblock %}
+
+{% block extra_scripts %}
+<script src="{{ url_for('static', filename='js/text.js') }}"></script>
+{% endblock %}

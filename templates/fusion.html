@@ -1,0 +1,134 @@
+{% extends "base.html" %}
+
+{% block title %}Feature Fusion | SentimentAI{% endblock %}
+{% block page_heading %}Multimodal Feature Fusion{% endblock %}
+
+{% block content %}
+
+<!-- ===================== MODALITY AVAILABILITY ===================== -->
+<div class="card-panel mb-4">
+    <h5 class="mb-3"><i class="bi bi-diagram-3-fill me-2"></i>Modality Status</h5>
+    <p class="text-muted small mb-3">
+        Run the modules below (in any order) to populate data for fusion. Modalities
+        without data are automatically excluded and weights are re-normalized.
+    </p>
+
+    <div class="row g-3">
+        <div class="col-md-3 col-6">
+            <a href="{{ url_for('webcam.webcam_page') }}" class="modality-card" id="modalityCardFace">
+                <i class="bi bi-camera-video-fill"></i>
+                <div class="modality-name">Face</div>
+                <div class="modality-status" id="modalityStatusFace">
+                    <span class="badge bg-secondary">Not Available</span>
+                </div>
+                <div class="modality-weight">Weight: 35%</div>
+            </a>
+        </div>
+        <div class="col-md-3 col-6">
+            <a href="{{ url_for('speech.speech_page') }}" class="modality-card" id="modalityCardVoice">
+                <i class="bi bi-mic-fill"></i>
+                <div class="modality-name">Voice</div>
+                <div class="modality-status" id="modalityStatusVoice">
+                    <span class="badge bg-secondary">Not Available</span>
+                </div>
+                <div class="modality-weight">Weight: 25%</div>
+            </a>
+        </div>
+        <div class="col-md-3 col-6">
+            <a href="{{ url_for('text.text_page') }}" class="modality-card" id="modalityCardText">
+                <i class="bi bi-chat-square-text-fill"></i>
+                <div class="modality-name">Text</div>
+                <div class="modality-status" id="modalityStatusText">
+                    <span class="badge bg-secondary">Not Available</span>
+                </div>
+                <div class="modality-weight">Weight: 25%</div>
+            </a>
+        </div>
+        <div class="col-md-3 col-6">
+            <a href="{{ url_for('behavior.behavior_page') }}" class="modality-card" id="modalityCardBehavior">
+                <i class="bi bi-person-bounding-box"></i>
+                <div class="modality-name">Behavior</div>
+                <div class="modality-status" id="modalityStatusBehavior">
+                    <span class="badge bg-secondary">Not Available</span>
+                </div>
+                <div class="modality-weight">Weight: 15%</div>
+            </a>
+        </div>
+    </div>
+
+    <button id="runFusionBtn" class="btn btn-primary w-100 mt-4">
+        <i class="bi bi-magic"></i> Run Feature Fusion
+    </button>
+
+    <div id="fusionError" class="alert alert-danger mt-3 d-none"></div>
+
+    <div id="fusionSpinner" class="text-center mt-4 d-none">
+        <div class="spinner-border text-info" role="status"></div>
+        <p class="text-muted small mt-2">Combining modalities using weighted late fusion...</p>
+    </div>
+</div>
+
+<!-- ===================== FUSION RESULT ===================== -->
+<div id="fusionResultSection" class="d-none">
+
+    <div class="row g-4">
+        <div class="col-lg-5">
+            <div class="card-panel text-center">
+                <h5 class="mb-3"><i class="bi bi-award-fill me-2"></i>Final Fused Prediction</h5>
+                <div id="finalEmotionEmoji" class="emotion-emoji large">😐</div>
+                <div id="finalEmotionLabel" class="emotion-label large">--</div>
+                <div id="finalSentimentBadge" class="badge bg-info mt-2">--</div>
+                <div id="finalConfidenceText" class="confidence-text mt-2">Confidence: --%</div>
+            </div>
+        </div>
+
+        <div class="col-lg-7">
+            <div class="card-panel">
+                <h5 class="mb-3"><i class="bi bi-bar-chart-fill me-2"></i>Unified Emotion Probabilities</h5>
+                <canvas id="fusionProbChart" height="200"></canvas>
+            </div>
+        </div>
+    </div>
+
+    <div class="card-panel mt-4">
+        <h5 class="mb-3"><i class="bi bi-diagram-2-fill me-2"></i>Per-Modality Breakdown</h5>
+        <p class="text-muted small">
+            Weights applied: <span id="weightsAppliedText">--</span>
+        </p>
+        <div class="table-responsive">
+            <table class="table table-dark table-sm modality-breakdown-table">
+                <thead>
+                    <tr>
+                        <th>Emotion</th>
+                        <th>Face</th>
+                        <th>Voice</th>
+                        <th>Text</th>
+                        <th>Behavior</th>
+                        <th>Fused</th>
+                    </tr>
+                </thead>
+                <tbody id="breakdownTableBody">
+                    <!-- populated by fusion.js -->
+                </tbody>
+            </table>
+        </div>
+    </div>
+
+    <div class="text-center mt-4">
+        <a href="{{ url_for('results.results_page') }}" class="btn btn-success">
+            <i class="bi bi-bar-chart-line-fill"></i> View Full Results Page
+        </a>
+    </div>
+</div>
+
+<div id="fusionEmptyState" class="text-muted text-center py-5">
+    <i class="bi bi-diagram-3 fs-1 d-block mb-2"></i>
+    Run at least one analysis module, then click "Run Feature Fusion" above.
+</div>
+
+{% endblock %}
+
+{% block extra_scripts %}
+<script src="{{ url_for('static', filename='js/charts.js') }}"></script>
+<script src="{{ url_for('static', filename='js/fusion.js') }}"></script>
+{% endblock %}

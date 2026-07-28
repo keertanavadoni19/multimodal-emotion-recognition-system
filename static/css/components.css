@@ -1,0 +1,572 @@
+/* =============================================================================
+   components.css
+   ================
+   Custom UI components: cards, status badges, progress bars, chips,
+   emotion displays, video frames, and all component classes referenced
+   across the templates. Relies on CSS variables defined in style.css.
+============================================================================= */
+
+/* ---------------------------------------------------------------------------
+   Generic Card Panel (used on almost every page)
+--------------------------------------------------------------------------- */
+.card-panel {
+    background: var(--bg-card);
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-lg);
+    padding: 24px;
+    box-shadow: var(--shadow-card);
+}
+
+.card-panel h5, .card-panel h6 {
+    color: var(--text-primary);
+}
+
+/* ---------------------------------------------------------------------------
+   Home Dashboard: Model Status Cards
+--------------------------------------------------------------------------- */
+.status-card {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    background: var(--bg-card);
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-md);
+    padding: 16px 18px;
+    height: 100%;
+}
+
+.status-card i {
+    font-size: 1.6rem;
+    color: var(--text-muted);
+}
+
+.status-card.ready {
+    border-color: rgba(34, 197, 94, 0.4);
+}
+.status-card.ready i {
+    color: var(--accent-success);
+}
+
+.status-card.not-ready {
+    border-color: rgba(239, 68, 68, 0.4);
+}
+.status-card.not-ready i {
+    color: var(--accent-danger);
+}
+
+.status-label {
+    font-size: 0.75rem;
+    color: var(--text-muted);
+}
+
+.status-value {
+    font-weight: 700;
+    font-size: 0.95rem;
+    color: var(--text-primary);
+}
+
+/* ---------------------------------------------------------------------------
+   Home Dashboard: Module Cards
+--------------------------------------------------------------------------- */
+.module-card {
+    display: block;
+    background: var(--bg-card);
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-lg);
+    padding: 24px;
+    height: 100%;
+    transition: transform 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease;
+}
+
+.module-card:hover {
+    transform: translateY(-4px);
+    border-color: var(--accent-primary);
+    box-shadow: 0 10px 30px rgba(99, 102, 241, 0.2);
+}
+
+.module-card h5 {
+    font-weight: 700;
+    margin-bottom: 8px;
+    color: var(--text-primary);
+}
+
+.module-card p {
+    color: var(--text-secondary);
+    font-size: 0.86rem;
+    margin-bottom: 0;
+}
+
+.module-card-info {
+    cursor: default;
+}
+.module-card-info:hover {
+    transform: none;
+    border-color: var(--border-color);
+    box-shadow: var(--shadow-card);
+}
+
+.module-icon {
+    width: 52px;
+    height: 52px;
+    border-radius: var(--radius-md);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 1.4rem;
+    color: #ffffff;
+    margin-bottom: 16px;
+}
+
+.bg-gradient-1 { background: var(--gradient-1); }
+.bg-gradient-2 { background: var(--gradient-2); }
+.bg-gradient-3 { background: var(--gradient-3); }
+.bg-gradient-4 { background: var(--gradient-4); }
+.bg-gradient-5 { background: var(--gradient-5); }
+.bg-gradient-6 { background: var(--gradient-6); }
+.bg-gradient-7 { background: var(--gradient-7); }
+.bg-gradient-8 { background: var(--gradient-8); }
+.bg-gradient-9 { background: var(--gradient-9); }
+
+.progress-stack {
+    display: flex;
+    width: 100%;
+    height: 10px;
+    border-radius: 6px;
+    overflow: hidden;
+    background: var(--bg-tertiary);
+}
+
+.progress-segment {
+    height: 100%;
+}
+
+/* ---------------------------------------------------------------------------
+   Video Frame (Webcam / Behavior streams)
+--------------------------------------------------------------------------- */
+.video-frame {
+    width: 100%;
+    aspect-ratio: 4 / 3;
+    background: #000000;
+    border-radius: var(--radius-md);
+    overflow: hidden;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border: 1px solid var(--border-color);
+}
+
+.video-frame img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+}
+
+/* ---------------------------------------------------------------------------
+   Emotion Display (emoji + label + confidence)
+--------------------------------------------------------------------------- */
+.emotion-emoji {
+    font-size: 3.5rem;
+    line-height: 1;
+    margin-bottom: 8px;
+}
+
+.emotion-emoji.small {
+    font-size: 2rem;
+    margin-bottom: 0;
+}
+
+.emotion-emoji.large {
+    font-size: 5rem;
+}
+
+.emotion-label {
+    font-size: 1.3rem;
+    font-weight: 700;
+    color: var(--text-primary);
+    text-transform: capitalize;
+}
+
+.emotion-label.large {
+    font-size: 1.8rem;
+}
+
+.confidence-text {
+    color: var(--text-muted);
+    font-size: 0.85rem;
+}
+
+/* ---------------------------------------------------------------------------
+   Probability Bars (built dynamically by JS)
+--------------------------------------------------------------------------- */
+.prob-bar-row {
+    margin-bottom: 10px;
+}
+
+.prob-bar-row .prob-label-row {
+    display: flex;
+    justify-content: space-between;
+    font-size: 0.78rem;
+    color: var(--text-secondary);
+    margin-bottom: 3px;
+    text-transform: capitalize;
+}
+
+.prob-bar-track {
+    width: 100%;
+    height: 8px;
+    background: var(--bg-tertiary);
+    border-radius: 5px;
+    overflow: hidden;
+}
+
+.prob-bar-fill {
+    height: 100%;
+    border-radius: 5px;
+    background: var(--gradient-1);
+    transition: width 0.5s ease;
+}
+
+/* ---------------------------------------------------------------------------
+   Custom Progress Bars (upload / processing)
+--------------------------------------------------------------------------- */
+.custom-progress {
+    height: 10px;
+    background: var(--bg-tertiary);
+    border-radius: 6px;
+}
+
+.custom-progress .progress-bar {
+    background: var(--gradient-1);
+}
+
+/* ---------------------------------------------------------------------------
+   Dimension Boxes (arousal/dominance/valence, head pose)
+--------------------------------------------------------------------------- */
+.dim-box {
+    background: var(--bg-tertiary);
+    border-radius: var(--radius-sm);
+    padding: 10px 6px;
+}
+
+.dim-label {
+    font-size: 0.7rem;
+    color: var(--text-muted);
+    text-transform: uppercase;
+    letter-spacing: 0.03em;
+}
+
+.dim-value {
+    font-size: 1.1rem;
+    font-weight: 700;
+    color: var(--accent-secondary);
+}
+
+/* ---------------------------------------------------------------------------
+   Drop Zone (Upload Video)
+--------------------------------------------------------------------------- */
+.drop-zone {
+    border: 2px dashed var(--border-color);
+    border-radius: var(--radius-md);
+    padding: 40px 20px;
+    text-align: center;
+    color: var(--text-secondary);
+    cursor: pointer;
+    transition: all 0.2s ease;
+}
+
+.drop-zone:hover, .drop-zone.drag-over {
+    border-color: var(--accent-primary);
+    background: rgba(99, 102, 241, 0.06);
+    color: var(--text-primary);
+}
+
+/* ---------------------------------------------------------------------------
+   Summary Grid (Upload Video summary card)
+--------------------------------------------------------------------------- */
+.summary-grid {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 12px;
+    text-align: center;
+}
+
+.summary-label {
+    font-size: 0.72rem;
+    color: var(--text-muted);
+    text-transform: uppercase;
+}
+
+.summary-value {
+    font-size: 1rem;
+    font-weight: 700;
+    color: var(--text-primary);
+    text-transform: capitalize;
+}
+
+/* ---------------------------------------------------------------------------
+   Recording Indicator (Speech page)
+--------------------------------------------------------------------------- */
+.record-indicator {
+    width: 90px;
+    height: 90px;
+    border-radius: 50%;
+    background: var(--bg-tertiary);
+    border: 3px solid var(--border-color);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 2.2rem;
+    color: var(--text-muted);
+    margin: 0 auto;
+    transition: all 0.3s ease;
+}
+
+.record-indicator.recording {
+    border-color: var(--accent-danger);
+    color: var(--accent-danger);
+    animation: recordPulse 1.2s infinite;
+}
+
+@keyframes recordPulse {
+    0%   { box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.5); }
+    70%  { box-shadow: 0 0 0 14px rgba(239, 68, 68, 0); }
+    100% { box-shadow: 0 0 0 0 rgba(239, 68, 68, 0); }
+}
+
+.record-timer {
+    font-size: 1.4rem;
+    font-weight: 700;
+    color: var(--text-primary);
+    margin-top: 12px;
+    font-variant-numeric: tabular-nums;
+}
+
+.transcription-box {
+    background: var(--bg-tertiary);
+    border-radius: var(--radius-sm);
+    padding: 14px 16px;
+    color: var(--text-primary);
+    font-style: italic;
+    min-height: 60px;
+}
+
+/* ---------------------------------------------------------------------------
+   Sample Text Chips (Text Sentiment page)
+--------------------------------------------------------------------------- */
+.chip-btn {
+    background: var(--bg-tertiary);
+    border: 1px solid var(--border-color);
+    color: var(--text-secondary);
+    border-radius: 20px;
+    padding: 6px 14px;
+    font-size: 0.78rem;
+    cursor: pointer;
+    transition: all 0.2s ease;
+}
+
+.chip-btn:hover {
+    border-color: var(--accent-primary);
+    color: var(--text-primary);
+    background: rgba(99, 102, 241, 0.1);
+}
+
+/* ---------------------------------------------------------------------------
+   Behavioral Analysis: Status Badges
+--------------------------------------------------------------------------- */
+.metric-status-badge {
+    font-size: 1.1rem;
+    font-weight: 700;
+    padding: 6px 14px;
+    border-radius: var(--radius-sm);
+}
+
+.metric-status-badge.status-positive {
+    background: rgba(34, 197, 94, 0.15);
+    color: var(--accent-success);
+}
+
+.metric-status-badge.status-negative {
+    background: rgba(239, 68, 68, 0.15);
+    color: var(--accent-danger);
+}
+
+.metric-status-badge.status-neutral {
+    background: var(--bg-tertiary);
+    color: var(--text-muted);
+}
+
+/* ---------------------------------------------------------------------------
+   Feature Fusion: Modality Cards
+--------------------------------------------------------------------------- */
+.modality-card {
+    display: block;
+    text-align: center;
+    background: var(--bg-tertiary);
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-md);
+    padding: 18px 10px;
+    transition: all 0.2s ease;
+}
+
+.modality-card:hover {
+    border-color: var(--accent-primary);
+}
+
+.modality-card i {
+    font-size: 1.8rem;
+    color: var(--text-secondary);
+    margin-bottom: 8px;
+    display: block;
+}
+
+.modality-name {
+    font-weight: 700;
+    color: var(--text-primary);
+    margin-bottom: 8px;
+}
+
+.modality-weight {
+    font-size: 0.72rem;
+    color: var(--text-muted);
+    margin-top: 6px;
+}
+
+.modality-card.available {
+    border-color: rgba(34, 197, 94, 0.4);
+}
+.modality-card.available i {
+    color: var(--accent-success);
+}
+
+/* ---------------------------------------------------------------------------
+   Fusion: Modality Breakdown Table
+--------------------------------------------------------------------------- */
+.modality-breakdown-table {
+    font-size: 0.85rem;
+}
+
+.modality-breakdown-table th {
+    color: var(--text-muted);
+    font-weight: 600;
+    border-color: var(--border-color);
+}
+
+.modality-breakdown-table td {
+    border-color: var(--border-color);
+    color: var(--text-primary);
+}
+
+/* ---------------------------------------------------------------------------
+   Explainability: LIME Plot Images (unchanged, still full-width)
+--------------------------------------------------------------------------- */
+.explain-plot-img {
+    width: 100%;
+    height: auto;
+    border-radius: var(--radius-md);
+    border: 1px solid var(--border-color);
+    background: var(--bg-tertiary);
+}
+
+/* ---------------------------------------------------------------------------
+   SHAP Chart Container (UPDATED — fixes stretching, flicker, and
+   horizontal scrolling)
+
+   - max-width: 600px, width: 100% => responsive, never exceeds 600px
+   - height: auto on both container and image => no forced stretching
+   - overflow-x: hidden => guarantees no horizontal scrollbar even
+     during the brief moment before the image's intrinsic size is known
+   - margin-inline: auto (+ the parent's text-center, where used) =>
+     reliably centers regardless of parent flex/grid context
+   - object-fit: contain => if the container width forces a resize,
+     the image scales proportionally instead of distorting
+   - min-height on the empty pre-load state is intentionally NOT set
+     here (that would reserve blank space before generation); instead
+     the container only appears once the image src is set (see
+     explain.js), so there is nothing to flicker into
+--------------------------------------------------------------------------- */
+.shap-chart-container {
+    max-width: 600px;
+    width: 100%;
+    margin-left: auto;
+    margin-right: auto;
+    overflow-x: hidden;
+    display: flex;
+    justify-content: center;
+}
+
+.shap-plot-img {
+    display: block;
+    width: 100%;
+    height: auto;
+    max-width: 600px;
+    object-fit: contain;
+    border-radius: var(--radius-md);
+    border: 1px solid var(--border-color);
+    background: var(--bg-tertiary);
+}
+
+/* ---------------------------------------------------------------------------
+   Results Page: Stat Cards
+--------------------------------------------------------------------------- */
+.result-stat-card {
+    background: var(--bg-tertiary);
+    border-radius: var(--radius-md);
+    padding: 16px;
+    text-align: center;
+    height: 100%;
+}
+
+.result-stat-label {
+    font-size: 0.72rem;
+    color: var(--text-muted);
+    text-transform: uppercase;
+    margin-bottom: 6px;
+}
+
+.result-stat-value {
+    font-size: 1.3rem;
+    font-weight: 700;
+    color: var(--text-primary);
+    text-transform: capitalize;
+}
+
+/* ---------------------------------------------------------------------------
+   Toast Notification
+--------------------------------------------------------------------------- */
+.app-toast {
+    position: fixed;
+    bottom: 24px;
+    right: 24px;
+    background: var(--bg-card);
+    border: 1px solid var(--accent-success);
+    color: var(--text-primary);
+    padding: 14px 20px;
+    border-radius: var(--radius-md);
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
+    z-index: 2000;
+    animation: toastSlideIn 0.3s ease;
+}
+
+@keyframes toastSlideIn {
+    from { transform: translateY(20px); opacity: 0; }
+    to   { transform: translateY(0); opacity: 1; }
+}
+
+/* ---------------------------------------------------------------------------
+   Badges (color overrides for dark theme)
+--------------------------------------------------------------------------- */
+.badge.bg-info {
+    background: rgba(34, 211, 238, 0.18) !important;
+    color: #67e8f9 !important;
+    font-weight: 600;
+}
+
+.badge.bg-secondary {
+    background: var(--bg-tertiary) !important;
+    color: var(--text-muted) !important;
+}
+
+.badge.bg-success {
+    background: rgba(34, 197, 94, 0.18) !important;
+    color: var(--accent-success) !important;
+}

@@ -1,0 +1,68 @@
+# ==============================
+# Core Backend
+# ==============================
+Flask==3.0.3
+Werkzeug==3.0.3
+Flask-Cors==4.0.1
+
+# ==============================
+# Deep Learning / Transformers
+# ==============================
+tensorflow==2.16.1
+torch==2.3.1
+torchvision==0.18.1
+torchaudio==2.3.1
+transformers==4.42.3
+sentencepiece==0.2.0
+accelerate==0.31.0
+
+# ==============================
+# Computer Vision
+# ==============================
+opencv-python==4.10.0.84
+mediapipe==0.10.14
+
+# ==============================
+# Audio Processing
+# ==============================
+librosa==0.10.2.post1
+soundfile==0.12.1
+SpeechRecognition==3.10.4
+pydub==0.25.1
+PyAudio==0.2.14
+
+# ==============================
+# Video Processing
+# ==============================
+moviepy==1.0.3
+imageio==2.34.2
+imageio-ffmpeg==0.5.1
+
+# ==============================
+# Data Science
+# ==============================
+numpy==1.26.4
+pandas==2.2.2
+matplotlib==3.9.0
+scikit-learn==1.5.0
+Pillow==10.4.0
+
+# ==============================
+# Explainable AI
+# ==============================
+shap==0.45.1
+lime==0.2.0.1
+
+# ==============================
+# PDF Report Generation  (NEW)
+# ==============================
+reportlab==4.2.2
+qrcode==7.4.2
+
+# ==============================
+# Utilities
+# ==============================
+python-dotenv==1.0.1
+requests==2.32.3
+tqdm==4.66.4
+gdown==5.2.0

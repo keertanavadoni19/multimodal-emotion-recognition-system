@@ -1,0 +1,201 @@
+{% extends "base.html" %}
+
+{% block title %}Results | SentimentAI{% endblock %}
+{% block page_heading %}Final Results Dashboard{% endblock %}
+
+{% block content %}
+
+<div class="d-flex justify-content-end gap-2 mb-3">
+    <button id="downloadReportBtn" class="btn btn-warning btn-sm">
+        <i class="bi bi-file-earmark-pdf-fill"></i> Download AI Report
+    </button>
+    <button id="resetSessionBtn" class="btn btn-outline-danger btn-sm">
+        <i class="bi bi-arrow-counterclockwise"></i> Reset Session
+    </button>
+</div>
+
+<div id="reportError" class="alert alert-danger d-none"></div>
+
+<div id="resultsEmptyState" class="text-muted text-center py-5 {{ 'd-none' if has_any_data else '' }}">
+    <i class="bi bi-bar-chart fs-1 d-block mb-3"></i>
+    <h5>No analysis data yet</h5>
+    <p>Run one or more modules (Webcam, Video, Speech, Text, Behavior) and optionally
+        Feature Fusion, then come back here to see your full results.</p>
+    <a href="{{ url_for('home.index') }}" class="btn btn-primary mt-2">
+        <i class="bi bi-grid-1x2-fill"></i> Go to Home Dashboard
+    </a>
+</div>
+
+<div id="resultsContent" class="{{ 'd-none' if not has_any_data else '' }}">
+
+    <!-- ===================== FINAL FUSED SUMMARY ===================== -->
+    <div class="card-panel mb-4" id="finalSummaryCard">
+        <h5 class="mb-3"><i class="bi bi-award-fill me-2"></i>Final Multimodal Prediction</h5>
+        <div id="noFusionYetNotice" class="alert alert-warning d-none">
+            <i class="bi bi-exclamation-circle"></i> Feature Fusion hasn't been run yet.
+            <a href="{{ url_for('fusion.fusion_page') }}">Run it now</a> to see a combined final prediction.
+        </div>
+
+        <div id="finalSummaryGrid" class="row g-3 d-none">
+            <div class="col-md-3 col-6">
+                <div class="result-stat-card">
+                    <div class="result-stat-label">Final Emotion</div>
+                    <div id="rFinalEmotion" class="result-stat-value">--</div>
+                </div>
+            </div>
+            <div class="col-md-3 col-6">
+                <div class="result-stat-card">
+                    <div class="result-stat-label">Final Sentiment</div>
+                    <div id="rFinalSentiment" class="result-stat-value">--</div>
+                </div>
+            </div>
+            <div class="col-md-3 col-6">
+                <div class="result-stat-card">
+                    <div class="result-stat-label">Confidence</div>
+                    <div id="rFinalConfidence" class="result-stat-value">--</div>
+                </div>
+            </div>
+            <div class="col-md-3 col-6">
+                <div class="result-stat-card">
+                    <div class="result-stat-label">Modalities Used</div>
+                    <div id="rModalitiesUsed" class="result-stat-value small">--</div>
+                </div>
+            </div>
+        </div>
+
+        <canvas id="finalProbChart" height="180" class="mt-4"></canvas>
+    </div>
+
+    <!-- ===================== PER-MODULE RESULTS ===================== -->
+    <div class="row g-4 mb-4">
+
+        <div class="col-lg-6">
+            <div class="card-panel h-100">
+                <h6 class="text-muted mb-3"><i class="bi bi-camera-video-fill me-2"></i>Face / Video Emotion</h6>
+                <div id="rFaceEmpty" class="text-muted small">No video analyzed yet.</div>
+                <div id="rFaceContent" class="d-none">
+                    <div><strong>Dominant Emotion:</strong> <span id="rFaceDominant">--</span></div>
+                    <canvas id="rFaceDistChart" height="140" class="mt-2"></canvas>
+                </div>
+            </div>
+        </div>
+
+        <div class="col-lg-6">
+            <div class="card-panel h-100">
+                <h6 class="text-muted mb-3"><i class="bi bi-mic-fill me-2"></i>Voice Emotion</h6>
+                <div id="rVoiceEmpty" class="text-muted small">No audio analyzed yet.</div>
+                <div id="rVoiceContent" class="d-none">
+                    <div><strong>Emotion:</strong> <span id="rVoiceEmotion">--</span></div>
+                    <div><strong>Confidence:</strong> <span id="rVoiceConfidence">--</span></div>
+                    <div class="text-muted small mt-2" id="rVoiceTranscription"></div>
+                </div>
+            </div>
+        </div>
+
+        <div class="col-lg-6">
+            <div class="card-panel h-100">
+                <h6 class="text-muted mb-3"><i class="bi bi-chat-square-text-fill me-2"></i>Text Sentiment</h6>
+                <div id="rTextEmpty" class="text-muted small">No text analyzed yet.</div>
+                <div id="rTextContent" class="d-none">
+                    <div class="fst-italic small mb-2" id="rTextSnippet">--</div>
+                    <div><strong>Sentiment:</strong> <span id="rTextSentiment">--</span></div>
+                    <div><strong>Confidence:</strong> <span id="rTextConfidence">--</span></div>
+                </div>
+            </div>
+        </div>
+
+        <div class="col-lg-6">
+            <div class="card-panel h-100">
+                <h6 class="text-muted mb-3"><i class="bi bi-person-bounding-box me-2"></i>Behavioral Snapshot</h6>
+                <div id="rBehaviorEmpty" class="text-muted small">No behavior snapshot captured yet.</div>
+                <div id="rBehaviorContent" class="d-none">
+                    <div><strong>Eye Contact:</strong> <span id="rBehaviorEyeContact">--</span></div>
+                    <div><strong>Smiling:</strong> <span id="rBehaviorSmile">--</span></div>
+                    <div><strong>Blink Rate:</strong> <span id="rBehaviorBlink">--</span> /min</div>
+                </div>
+            </div>
+        </div>
+
+    </div>
+
+    <!-- ===================== EXPLAINABILITY LINK ===================== -->
+    <div class="card-panel text-center">
+        <h5 class="mb-2"><i class="bi bi-lightbulb-fill me-2"></i>Want to know why?</h5>
+        <p class="text-muted small">
+            Head to the Explainable AI page to see SHAP and LIME explanations for the
+            text and facial emotion predictions shown above.
+        </p>
+        <a href="{{ url_for('explain.explain_page') }}" class="btn btn-warning">
+            <i class="bi bi-arrow-right-circle"></i> Go to Explainable AI
+        </a>
+    </div>
+
+</div>
+
+{% endblock %}
+
+{% block extra_scripts %}
+<script src="{{ url_for('static', filename='js/charts.js') }}"></script>
+<script>
+document.addEventListener("DOMContentLoaded", function () {
+    fetch("{{ url_for('results.full_results_json') }}")
+        .then(res => res.json())
+        .then(data => window.renderResultsPage(data))
+        .catch(err => console.error("Failed to load results:", err));
+
+    document.getElementById("resetSessionBtn").addEventListener("click", function () {
+        if (!confirm("Reset all session data? This will clear all analyses.")) return;
+        fetch("{{ url_for('results.reset_session') }}", { method: "POST" })
+            .then(() => window.location.reload());
+    });
+
+    // ---- NEW: Download AI Report ----
+    const downloadBtn = document.getElementById("downloadReportBtn");
+    const reportErrorBox = document.getElementById("reportError");
+
+    downloadBtn.addEventListener("click", function () {
+        reportErrorBox.classList.add("d-none");
+        const originalHTML = downloadBtn.innerHTML;
+        downloadBtn.disabled = true;
+        downloadBtn.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span> Generating Report...';
+
+        fetch("{{ url_for('report.download_report') }}")
+            .then(function (res) {
+                if (!res.ok) {
+                    return res.json().then(function (errData) {
+                        throw new Error(errData.error || ("Server returned status " + res.status));
+                    });
+                }
+                let filename = "Emotion_Report.pdf";
+                const disposition = res.headers.get("Content-Disposition");
+                if (disposition) {
+                    const match = disposition.match(/filename="?([^"]+)"?/);
+                    if (match) filename = match[1];
+                }
+                return res.blob().then(function (blob) {
+                    return { blob: blob, filename: filename };
+                });
+            })
+            .then(function (result) {
+                const url = window.URL.createObjectURL(result.blob);
+                const a = document.createElement("a");
+                a.href = url;
+                a.download = result.filename;
+                document.body.appendChild(a);
+                a.click();
+                a.remove();
+                window.URL.revokeObjectURL(url);
+            })
+            .catch(function (err) {
+                reportErrorBox.textContent = "Report generation failed: " + err.message;
+                reportErrorBox.classList.remove("d-none");
+                console.error("Report download error:", err);
+            })
+            .finally(function () {
+                downloadBtn.disabled = false;
+                downloadBtn.innerHTML = originalHTML;
+            });
+    });
+});
+</script>
+{% endblock %}

@@ -1,0 +1,62 @@
+{% extends "base.html" %}
+
+{% block title %}Live Webcam Analysis | SentimentAI{% endblock %}
+{% block page_heading %}Live Webcam Analysis{% endblock %}
+
+{% block content %}
+
+<div class="row g-4">
+
+    <!-- ===================== VIDEO FEED ===================== -->
+    <div class="col-lg-7">
+        <div class="card-panel">
+            <div class="d-flex justify-content-between align-items-center mb-3">
+                <h5 class="mb-0"><i class="bi bi-camera-video-fill me-2"></i>Live Feed</h5>
+                <span id="streamStatus" class="badge bg-secondary">Connecting...</span>
+            </div>
+
+            <div class="video-frame">
+                <img id="webcamStream" src="{{ url_for('webcam.stream') }}"
+                     alt="Live webcam feed"
+                     onerror="handleStreamError()"
+                     onload="handleStreamLoad()">
+            </div>
+
+            <div class="d-flex gap-2 mt-3">
+                <button class="btn btn-outline-danger btn-sm" id="stopCameraBtn">
+                    <i class="bi bi-stop-circle-fill"></i> Stop Camera
+                </button>
+                <button class="btn btn-outline-light btn-sm" id="restartCameraBtn">
+                    <i class="bi bi-arrow-clockwise"></i> Restart Feed
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- ===================== LIVE RESULTS ===================== -->
+    <div class="col-lg-5">
+        <div class="card-panel mb-4">
+            <h5 class="mb-3"><i class="bi bi-emoji-smile-fill me-2"></i>Current Prediction</h5>
+
+            <div class="text-center mb-3">
+                <div id="emotionEmoji" class="emotion-emoji">😐</div>
+                <div id="emotionLabel" class="emotion-label">Waiting for face...</div>
+                <div id="confidenceText" class="confidence-text">Confidence: --%</div>
+            </div>
+
+            <div id="probabilityBars"></div>
+        </div>
+
+        <div class="card-panel">
+            <h5 class="mb-3"><i class="bi bi-graph-up me-2"></i>Live Emotion Trend</h5>
+            <canvas id="liveTrendChart" height="180"></canvas>
+        </div>
+    </div>
+</div>
+
+{% endblock %}
+
+{% block extra_scripts %}
+<script src="{{ url_for('static', filename='js/charts.js') }}"></script>
+<script src="{{ url_for('static', filename='js/webcam.js') }}"></script>
+{% endblock %}

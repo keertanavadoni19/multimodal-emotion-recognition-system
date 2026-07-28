@@ -1,0 +1,107 @@
+{% extends "base.html" %}
+
+{% block title %}Behavioral Analysis | SentimentAI{% endblock %}
+{% block page_heading %}Behavioral Analysis{% endblock %}
+
+{% block content %}
+
+<div class="row g-4">
+
+    <!-- ===================== VIDEO FEED ===================== -->
+    <div class="col-lg-7">
+        <div class="card-panel">
+            <div class="d-flex justify-content-between align-items-center mb-3">
+                <h5 class="mb-0"><i class="bi bi-person-bounding-box me-2"></i>Live Behavioral Feed</h5>
+                <span id="behaviorStreamStatus" class="badge bg-secondary">Connecting...</span>
+            </div>
+
+            <div class="video-frame">
+                <img id="behaviorStream" src="{{ url_for('behavior.stream') }}"
+                     alt="Behavioral analysis feed"
+                     onerror="handleBehaviorStreamError()"
+                     onload="handleBehaviorStreamLoad()">
+            </div>
+
+            <div class="d-flex gap-2 mt-3">
+                <button class="btn btn-outline-danger btn-sm" id="stopBehaviorCameraBtn">
+                    <i class="bi bi-stop-circle-fill"></i> Stop Camera
+                </button>
+                <button class="btn btn-success btn-sm" id="captureSnapshotBtn">
+                    <i class="bi bi-camera-fill"></i> Capture Behavior Snapshot
+                </button>
+            </div>
+            <p class="text-muted small mt-2 mb-0">
+                Capturing a snapshot saves the current metrics for use in Feature Fusion.
+            </p>
+        </div>
+    </div>
+
+    <!-- ===================== METRICS PANEL ===================== -->
+    <div class="col-lg-5">
+
+        <div class="card-panel mb-4">
+            <h5 class="mb-3"><i class="bi bi-eye-fill me-2"></i>Eye Contact</h5>
+            <div class="d-flex align-items-center justify-content-between">
+                <div id="eyeContactStatus" class="metric-status-badge status-neutral">--</div>
+                <i id="eyeContactIcon" class="bi bi-eye fs-2 text-muted"></i>
+            </div>
+        </div>
+
+        <div class="card-panel mb-4">
+            <h5 class="mb-3"><i class="bi bi-compass-fill me-2"></i>Head Pose</h5>
+            <div class="row g-2 text-center">
+                <div class="col-4">
+                    <div class="dim-box">
+                        <div class="dim-label">Yaw</div>
+                        <div id="poseYaw" class="dim-value">0.0°</div>
+                    </div>
+                </div>
+                <div class="col-4">
+                    <div class="dim-box">
+                        <div class="dim-label">Pitch</div>
+                        <div id="posePitch" class="dim-value">0.0°</div>
+                    </div>
+                </div>
+                <div class="col-4">
+                    <div class="dim-box">
+                        <div class="dim-label">Roll</div>
+                        <div id="poseRoll" class="dim-value">0.0°</div>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <div class="card-panel mb-4">
+            <h5 class="mb-3"><i class="bi bi-emoji-wink-fill me-2"></i>Blink Rate</h5>
+            <div class="d-flex align-items-center justify-content-between">
+                <div>
+                    <div id="blinkRateValue" class="emotion-label">0.0</div>
+                    <div class="text-muted small">blinks / minute</div>
+                </div>
+                <div class="text-end">
+                    <div id="blinkCountValue" class="dim-value">0</div>
+                    <div class="text-muted small">total blinks</div>
+                </div>
+            </div>
+        </div>
+
+        <div class="card-panel">
+            <h5 class="mb-3"><i class="bi bi-emoji-laughing-fill me-2"></i>Smile Detection</h5>
+            <div class="d-flex align-items-center justify-content-between">
+                <div id="smileStatus" class="metric-status-badge status-neutral">--</div>
+                <i id="smileIcon" class="bi bi-emoji-neutral fs-2 text-muted"></i>
+            </div>
+        </div>
+
+    </div>
+</div>
+
+<div id="snapshotSavedToast" class="app-toast d-none">
+    <i class="bi bi-check-circle-fill"></i> Behavior snapshot saved for Feature Fusion!
+</div>
+
+{% endblock %}
+
+{% block extra_scripts %}
+<script src="{{ url_for('static', filename='js/behavior.js') }}"></script>
+{% endblock %}

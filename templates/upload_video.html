@@ -1,0 +1,90 @@
+{% extends "base.html" %}
+
+{% block title %}Upload Video | SentimentAI{% endblock %}
+{% block page_heading %}Upload Video Analysis{% endblock %}
+
+{% block content %}
+
+<div class="row g-4">
+
+    <!-- ===================== UPLOAD PANEL ===================== -->
+    <div class="col-lg-5">
+        <div class="card-panel">
+            <h5 class="mb-3"><i class="bi bi-cloud-arrow-up-fill me-2"></i>Upload a Video</h5>
+
+            <div id="dropZone" class="drop-zone">
+                <i class="bi bi-file-earmark-play display-4"></i>
+                <p class="mb-1 mt-2">Drag & drop a video file here</p>
+                <p class="text-muted small">or click to browse (.mp4, .avi, .mov, .mkv — max 200MB)</p>
+                <input type="file" id="videoFileInput" accept=".mp4,.avi,.mov,.mkv" hidden>
+            </div>
+
+            <div id="selectedFileInfo" class="mt-3 d-none">
+                <div class="d-flex align-items-center justify-content-between">
+                    <span id="fileName" class="text-truncate"></span>
+                    <span id="fileSize" class="badge bg-secondary"></span>
+                </div>
+            </div>
+
+            <button id="uploadBtn" class="btn btn-primary w-100 mt-3" disabled>
+                <i class="bi bi-upload me-1"></i> Analyze Video
+            </button>
+
+            <!-- Progress -->
+            <div id="progressContainer" class="mt-4 d-none">
+                <div class="d-flex justify-content-between mb-1">
+                    <span id="progressLabel">Processing frames...</span>
+                    <span id="progressPercent">0%</span>
+                </div>
+                <div class="progress custom-progress">
+                    <div id="progressBar" class="progress-bar progress-bar-striped progress-bar-animated" style="width:0%"></div>
+                </div>
+            </div>
+
+            <div id="uploadError" class="alert alert-danger mt-3 d-none"></div>
+        </div>
+
+        <!-- Summary card (populated after processing) -->
+        <div id="summaryCard" class="card-panel mt-4 d-none">
+            <h5 class="mb-3"><i class="bi bi-clipboard-data-fill me-2"></i>Video Summary</h5>
+            <div class="summary-grid">
+                <div>
+                    <div class="summary-label">Duration</div>
+                    <div id="summaryDuration" class="summary-value">--</div>
+                </div>
+                <div>
+                    <div class="summary-label">Dominant Emotion</div>
+                    <div id="summaryDominant" class="summary-value">--</div>
+                </div>
+                <div>
+                    <div class="summary-label">Sampled Frames</div>
+                    <div id="summaryFrames" class="summary-value">--</div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- ===================== TIMELINE + DISTRIBUTION ===================== -->
+    <div class="col-lg-7">
+        <div class="card-panel mb-4">
+            <h5 class="mb-3"><i class="bi bi-graph-up me-2"></i>Emotion Timeline</h5>
+            <canvas id="timelineChart" height="220"></canvas>
+            <p id="timelineEmptyState" class="text-muted text-center mt-4">
+                Upload and analyze a video to see the emotion timeline here.
+            </p>
+        </div>
+
+        <div class="card-panel">
+            <h5 class="mb-3"><i class="bi bi-pie-chart-fill me-2"></i>Emotion Distribution</h5>
+            <canvas id="distributionChart" height="220"></canvas>
+        </div>
+    </div>
+
+</div>
+
+{% endblock %}
+
+{% block extra_scripts %}
+<script src="{{ url_for('static', filename='js/charts.js') }}"></script>
+<script src="{{ url_for('static', filename='js/upload.js') }}"></script>
+{% endblock %}

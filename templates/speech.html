@@ -1,0 +1,125 @@
+{% extends "base.html" %}
+
+{% block title %}Speech Emotion + Speech-to-Text | SentimentAI{% endblock %}
+{% block page_heading %}Speech Emotion Recognition & Speech-to-Text{% endblock %}
+
+{% block content %}
+
+<div class="row g-4">
+
+    <!-- ===================== RECORDING PANEL ===================== -->
+    <div class="col-lg-5">
+        <div class="card-panel text-center">
+            <h5 class="mb-3"><i class="bi bi-mic-fill me-2"></i>Record Your Voice</h5>
+
+            <div id="recordIndicator" class="record-indicator">
+                <i class="bi bi-mic-fill"></i>
+            </div>
+
+            <div id="recordTimer" class="record-timer">00:00</div>
+
+            <div class="d-flex justify-content-center gap-2 mt-3">
+                <button id="startRecordBtn" class="btn btn-primary">
+                    <i class="bi bi-record-circle-fill"></i> Start Recording
+                </button>
+                <button id="stopRecordBtn" class="btn btn-outline-danger d-none">
+                    <i class="bi bi-stop-fill"></i> Stop Recording
+                </button>
+            </div>
+
+            <p class="text-muted small mt-3 mb-0">
+                Speak clearly for at least 2-3 seconds. Recording uses your browser's
+                microphone permission.
+            </p>
+
+            <div id="recordError" class="alert alert-danger mt-3 d-none"></div>
+
+            <!-- Playback + analyze -->
+            <div id="playbackContainer" class="mt-4 d-none">
+                <audio id="audioPlayback" controls class="w-100 mb-3"></audio>
+                <button id="analyzeAudioBtn" class="btn btn-success w-100">
+                    <i class="bi bi-cpu-fill"></i> Analyze Emotion & Transcribe
+                </button>
+            </div>
+
+            <div id="analyzingSpinner" class="mt-4 d-none">
+                <div class="spinner-border text-info" role="status"></div>
+                <p class="text-muted small mt-2">Running Wav2Vec2 + Speech-to-Text...</p>
+            </div>
+        </div>
+    </div>
+
+    <!-- ===================== RESULTS PANEL ===================== -->
+    <div class="col-lg-7">
+
+        <div class="card-panel mb-4">
+            <h5 class="mb-3"><i class="bi bi-emoji-astonished-fill me-2"></i>Speech Emotion Result</h5>
+
+            <div id="speechEmotionEmpty" class="text-muted text-center py-4">
+                Record and analyze audio to see emotion predictions here.
+            </div>
+
+            <div id="speechEmotionResult" class="d-none">
+                <div class="row align-items-center mb-3">
+                    <div class="col-auto">
+                        <div id="speechEmotionEmoji" class="emotion-emoji small">😐</div>
+                    </div>
+                    <div class="col">
+                        <div id="speechEmotionLabel" class="emotion-label">--</div>
+                        <div id="speechConfidenceText" class="confidence-text">Confidence: --%</div>
+                    </div>
+                </div>
+
+                <div id="speechProbabilityBars"></div>
+
+                <hr class="my-3">
+
+                <h6 class="text-muted mb-2">Raw Affective Dimensions</h6>
+                <div class="row g-2 text-center">
+                    <div class="col-4">
+                        <div class="dim-box">
+                            <div class="dim-label">Arousal</div>
+                            <div id="dimArousal" class="dim-value">--</div>
+                        </div>
+                    </div>
+                    <div class="col-4">
+                        <div class="dim-box">
+                            <div class="dim-label">Dominance</div>
+                            <div id="dimDominance" class="dim-value">--</div>
+                        </div>
+                    </div>
+                    <div class="col-4">
+                        <div class="dim-box">
+                            <div class="dim-label">Valence</div>
+                            <div id="dimValence" class="dim-value">--</div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <div class="card-panel">
+            <h5 class="mb-3"><i class="bi bi-chat-left-text-fill me-2"></i>Speech-to-Text Transcription</h5>
+
+            <div id="transcriptionEmpty" class="text-muted text-center py-3">
+                Transcription will appear here after analysis.
+            </div>
+
+            <div id="transcriptionResult" class="d-none">
+                <div class="transcription-box" id="transcriptionText"></div>
+                <a href="{{ url_for('text.text_page') }}" id="useForSentimentBtn" class="btn btn-outline-info btn-sm mt-3">
+                    <i class="bi bi-arrow-right-circle"></i> Analyze This Text's Sentiment
+                </a>
+            </div>
+
+            <div id="transcriptionErrorBox" class="alert alert-warning mt-3 d-none"></div>
+        </div>
+
+    </div>
+</div>
+
+{% endblock %}
+
+{% block extra_scripts %}
+<script src="{{ url_for('static', filename='js/speech.js') }}"></script>
+{% endblock %}

@@ -1,0 +1,148 @@
+{% extends "base.html" %}
+
+{% block title %}Home Dashboard | SentimentAI{% endblock %}
+{% block page_heading %}Home Dashboard{% endblock %}
+
+{% block content %}
+
+<!-- ===================== SYSTEM STATUS BANNER ===================== -->
+{% if not all_ready %}
+<div class="alert alert-warning d-flex align-items-center gap-2">
+    <i class="bi bi-exclamation-triangle-fill fs-5"></i>
+    <div>
+        <strong>Some models are not yet downloaded.</strong>
+        Run <code>python download_models.py</code> in your terminal before demoing.
+    </div>
+</div>
+{% else %}
+<div class="alert alert-success d-flex align-items-center gap-2">
+    <i class="bi bi-check-circle-fill fs-5"></i>
+    <div><strong>All pretrained models are loaded and ready.</strong></div>
+</div>
+{% endif %}
+
+<!-- ===================== MODEL STATUS CARDS ===================== -->
+<div class="row g-3 mb-4">
+    <div class="col-md-3 col-6">
+        <div class="status-card {{ 'ready' if module_status.fer_model else 'not-ready' }}">
+            <i class="bi bi-emoji-smile"></i>
+            <div>
+                <div class="status-label">Facial Emotion Model</div>
+                <div class="status-value">{{ 'Ready' if module_status.fer_model else 'Missing' }}</div>
+            </div>
+        </div>
+    </div>
+    <div class="col-md-3 col-6">
+        <div class="status-card {{ 'ready' if module_status.ser_model_dir else 'not-ready' }}">
+            <i class="bi bi-soundwave"></i>
+            <div>
+                <div class="status-label">Speech Emotion Model</div>
+                <div class="status-value">{{ 'Ready' if module_status.ser_model_dir else 'Missing' }}</div>
+            </div>
+        </div>
+    </div>
+    <div class="col-md-3 col-6">
+        <div class="status-card {{ 'ready' if module_status.text_model_dir else 'not-ready' }}">
+            <i class="bi bi-chat-text"></i>
+            <div>
+                <div class="status-label">Text Sentiment Model</div>
+                <div class="status-value">{{ 'Ready' if module_status.text_model_dir else 'Missing' }}</div>
+            </div>
+        </div>
+    </div>
+    <div class="col-md-3 col-6">
+        <div class="status-card {{ 'ready' if module_status.labels_file else 'not-ready' }}">
+            <i class="bi bi-tags"></i>
+            <div>
+                <div class="status-label">Label Mappings</div>
+                <div class="status-value">{{ 'Ready' if module_status.labels_file else 'Missing' }}</div>
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- ===================== MODULE CARDS ===================== -->
+<h5 class="section-heading">Analysis Modules</h5>
+<div class="row g-4">
+
+    <div class="col-lg-4 col-md-6">
+        <a href="{{ url_for('webcam.webcam_page') }}" class="module-card">
+            <div class="module-icon bg-gradient-1"><i class="bi bi-camera-video-fill"></i></div>
+            <h5>Live Webcam Analysis</h5>
+            <p>Real-time facial emotion detection with bounding boxes and confidence scores.</p>
+        </a>
+    </div>
+
+    <div class="col-lg-4 col-md-6">
+        <a href="{{ url_for('video.video_page') }}" class="module-card">
+            <div class="module-icon bg-gradient-2"><i class="bi bi-file-earmark-play-fill"></i></div>
+            <h5>Upload Video</h5>
+            <p>Process an uploaded video frame-by-frame and generate an emotion timeline.</p>
+        </a>
+    </div>
+
+    <div class="col-lg-4 col-md-6">
+        <a href="{{ url_for('speech.speech_page') }}" class="module-card">
+            <div class="module-icon bg-gradient-3"><i class="bi bi-mic-fill"></i></div>
+            <h5>Speech Emotion + STT</h5>
+            <p>Record your voice for emotion recognition and automatic transcription.</p>
+        </a>
+    </div>
+
+    <div class="col-lg-4 col-md-6">
+        <a href="{{ url_for('text.text_page') }}" class="module-card">
+            <div class="module-icon bg-gradient-4"><i class="bi bi-chat-square-text-fill"></i></div>
+            <h5>Text Sentiment Analysis</h5>
+            <p>DistilBERT-powered sentiment classification on typed or transcribed text.</p>
+        </a>
+    </div>
+
+    <div class="col-lg-4 col-md-6">
+        <a href="{{ url_for('behavior.behavior_page') }}" class="module-card">
+            <div class="module-icon bg-gradient-5"><i class="bi bi-person-bounding-box"></i></div>
+            <h5>Behavioral Analysis</h5>
+            <p>Eye contact, head pose, blink rate, and smile detection via MediaPipe.</p>
+        </a>
+    </div>
+
+    <div class="col-lg-4 col-md-6">
+        <a href="{{ url_for('fusion.fusion_page') }}" class="module-card">
+            <div class="module-icon bg-gradient-6"><i class="bi bi-diagram-3-fill"></i></div>
+            <h5>Feature Fusion</h5>
+            <p>Combine face, voice, text, and behavior into one final weighted prediction.</p>
+        </a>
+    </div>
+
+    <div class="col-lg-4 col-md-6">
+        <a href="{{ url_for('explain.explain_page') }}" class="module-card">
+            <div class="module-icon bg-gradient-7"><i class="bi bi-lightbulb-fill"></i></div>
+            <h5>Explainable AI</h5>
+            <p>SHAP and LIME explanations showing exactly why the model predicted what it did.</p>
+        </a>
+    </div>
+
+    <div class="col-lg-4 col-md-6">
+        <a href="{{ url_for('results.results_page') }}" class="module-card">
+            <div class="module-icon bg-gradient-8"><i class="bi bi-bar-chart-line-fill"></i></div>
+            <h5>Results Dashboard</h5>
+            <p>Final emotion, sentiment, confidence scores, timeline, and full explanations.</p>
+        </a>
+    </div>
+
+    <div class="col-lg-4 col-md-6">
+        <div class="module-card module-card-info">
+            <div class="module-icon bg-gradient-9"><i class="bi bi-cpu-fill"></i></div>
+            <h5>Pipeline Overview</h5>
+            <p class="mb-2">Face (35%) + Voice (25%) + Text (25%) + Behavior (15%)</p>
+            <div class="progress-stack">
+                <div class="progress-segment" style="width:35%; background:#6366f1;" title="Face 35%"></div>
+                <div class="progress-segment" style="width:25%; background:#22d3ee;" title="Voice 25%"></div>
+                <div class="progress-segment" style="width:25%; background:#f59e0b;" title="Text 25%"></div>
+                <div class="progress-segment" style="width:15%; background:#ec4899;" title="Behavior 15%"></div>
+            </div>
+        </div>
+    </div>
+
+</div>
+
+{% endblock %}
