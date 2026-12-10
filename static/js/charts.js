@@ -56,6 +56,7 @@ function renderProbabilityBarChart(canvasId, probabilities, existingChartRef) {
         options: {
             responsive: true,
             maintainAspectRatio: false,
+
             plugins: {
                 legend: { display: false },
                 tooltip: {
@@ -127,68 +128,7 @@ function renderDoughnutChart(canvasId, distribution, existingChartRef) {
 /**
  * Build a line chart of an emotion timeline (timestamp on X, confidence on Y).
  * Used on Upload Video page for the sampled-frame emotion timeline.
- */
-function renderTimelineChart(canvasId, timelineEntries, existingChartRef) {
-    const canvas = document.getElementById(canvasId);
-    if (!canvas) return null;
 
-    if (existingChartRef) {
-        existingChartRef.destroy();
-    }
-
-    const validEntries = timelineEntries.filter(e => e.face_detected);
-
-    const labels = validEntries.map(e => `${e.timestamp_sec}s`);
-    const confidences = validEntries.map(e => Math.round(e.confidence * 100));
-    const pointColors = validEntries.map(e => CHART_COLORS[(e.emotion || "neutral").toLowerCase()] || "#6366f1");
-
-    const chart = new Chart(canvas.getContext("2d"), {
-        type: "line",
-        data: {
-            labels: labels,
-            datasets: [{
-                label: "Confidence (%)",
-                data: confidences,
-                borderColor: "#6366f1",
-                backgroundColor: "rgba(99, 102, 241, 0.12)",
-                pointBackgroundColor: pointColors,
-                pointRadius: 4,
-                pointHoverRadius: 6,
-                fill: true,
-                tension: 0.35,
-            }],
-        },
-        options: {
-            responsive: true,
-            maintainAspectRatio: false,
-            plugins: {
-                legend: { display: false },
-                tooltip: {
-                    callbacks: {
-                        label: (ctx) => {
-                            const entry = validEntries[ctx.dataIndex];
-                            return `${capitalize(entry.emotion)} — ${ctx.parsed.y}%`;
-                        },
-                    },
-                },
-            },
-            scales: {
-                y: {
-                    beginAtZero: true,
-                    max: 100,
-                    ticks: { callback: (v) => v + "%" },
-                    grid: { color: "#2a2a40" },
-                },
-                x: {
-                    grid: { display: false },
-                    ticks: { maxTicksLimit: 12 },
-                },
-            },
-        },
-    });
-
-    return chart;
-}
 
 /**
  * Build a rolling live trend line chart (used on Webcam page), appending
@@ -196,6 +136,157 @@ function renderTimelineChart(canvasId, timelineEntries, existingChartRef) {
  * Returns the chart instance; call .data.labels.push() / .update() on it
  * from the polling loop in webcam.js.
  */
+function renderTimelineChart(canvasId, timelineEntries, existingChartRef) {
+    const canvas = document.getElementById(canvasId);
+    if (!canvas) return null;
+
+    // Destroy the previous chart before creating another one
+    if (existingChartRef) {
+        existingChartRef.destroy();
+    }
+
+    const emptyState = document.getElementById("timelineEmptyState");
+
+    // Validate incoming timeline data
+    const validEntries = (Array.isArray(timelineEntries) ? timelineEntries : [])
+        .filter(entry =>
+            entry &&
+            entry.face_detected === true &&
+            Number.isFinite(Number(entry.timestamp_sec)) &&
+            Number.isFinite(Number(entry.confidence))
+        );
+
+    // Handle empty timeline
+    if (validEntries.length === 0) {
+        canvas.style.display = "none";
+
+        if (emptyState) {
+            emptyState.textContent =
+                "No faces were detected in this video. Try another video with a clearly visible face.";
+            emptyState.classList.remove("d-none");
+        }
+
+        return null;
+    }
+
+    canvas.style.display = "block";
+
+    if (emptyState) {
+        emptyState.classList.add("d-none");
+    }
+
+    const labels = validEntries.map(
+        entry => `${Number(entry.timestamp_sec).toFixed(1)}s`
+    );
+
+    const confidences = validEntries.map(
+        entry => Math.max(0, Math.min(100, Number(entry.confidence) * 100))
+    );
+
+    const pointColors = validEntries.map(entry =>
+        CHART_COLORS[
+            String(entry.emotion || "neutral").toLowerCase()
+        ] || "#6366f1"
+    );
+
+    const chart = new Chart(canvas.getContext("2d"), {
+        type: "line",
+
+        data: {
+            labels: labels,
+
+            datasets: [{
+                label: "Emotion Confidence",
+                data: confidences,
+
+                borderColor: "#818cf8",
+                backgroundColor: "rgba(129, 140, 248, 0.12)",
+
+                pointBackgroundColor: pointColors,
+                pointBorderColor: "#ffffff",
+                pointBorderWidth: 1.5,
+
+                pointRadius: 5,
+                pointHoverRadius: 8,
+
+                borderWidth: 2.5,
+                fill: true,
+                tension: 0.3
+            }]
+        },
+
+        options: {
+            responsive: true,
+            maintainAspectRatio: false,
+            animation: false,
+
+            interaction: {
+                intersect: false,
+                mode: "index"
+            },
+
+            plugins: {
+                legend: {
+                    display: true,
+                    position: "top"
+                },
+
+                tooltip: {
+                    callbacks: {
+                        title: function(context) {
+                            const entry = validEntries[context[0].dataIndex];
+
+                            return `${capitalize(entry.emotion || "Unknown")} at ${entry.timestamp_sec}s`;
+                        },
+
+                        label: function(context) {
+                            return `Confidence: ${context.parsed.y.toFixed(2)}%`;
+                        }
+                    }
+                }
+            },
+
+            scales: {
+                y: {
+                    min: 0,
+                    max: 100,
+
+                    title: {
+                        display: true,
+                        text: "Confidence (%)"
+                    },
+
+                    ticks: {
+                        callback: value => value + "%"
+                    },
+
+                    grid: {
+                        color: "rgba(128, 128, 128, 0.15)"
+                    }
+                },
+
+                x: {
+                    title: {
+                        display: true,
+                        text: "Video Timeline"
+                    },
+
+                    grid: {
+                        display: false
+                    },
+
+                    ticks: {
+                        autoSkip: true,
+                        maxTicksLimit: 10,
+                        maxRotation: 0
+                    }
+                }
+            }
+        }
+    });
+
+    return chart;
+}
 function createLiveTrendChart(canvasId) {
     const canvas = document.getElementById(canvasId);
     if (!canvas) return null;

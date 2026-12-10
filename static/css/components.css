@@ -570,3 +570,54 @@
     background: rgba(34, 197, 94, 0.18) !important;
     color: var(--accent-success) !important;
 }
+
+/* Compact Emotion Timeline */
+.timeline-chart-container {
+    position: relative;
+    width: 100%;
+    height: 180px;
+    max-height: 180px;
+    min-width: 0;
+}
+
+.timeline-chart-container canvas {
+    width: 100% !important;
+    height: 180px !important;
+    display: block;
+}
+
+@media (max-width: 768px) {
+    .timeline-chart-container,
+    .timeline-chart-container canvas {
+        height: 150px !important;
+        max-height: 150px;
+    }
+}
+/* FIX: Prevent charts from expanding vertically */
+
+.chart-container {
+    position: relative !important;
+    width: 100% !important;
+    height: 180px !important;
+    max-height: 180px !important;
+    overflow: hidden !important;
+}
+
+.chart-container canvas {
+    display: block !important;
+    width: 100% !important;
+    height: 180px !important;
+    max-height: 180px !important;
+}
+
+@media (max-width: 768px) {
+    .chart-container {
+        height: 160px !important;
+        max-height: 160px !important;
+    }
+
+    .chart-container canvas {
+        height: 160px !important;
+        max-height: 160px !important;
+    }
+}

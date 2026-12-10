@@ -184,7 +184,7 @@
     // Render timeline, distribution chart, and summary card
     // -------------------------------------------------------------------
     function renderVideoResults(timeline, summary) {
-        if (timelineEmptyState) timelineEmptyState.classList.add("d-none");
+
 
         timelineChartRef = renderTimelineChart("timelineChart", timeline, timelineChartRef);
 

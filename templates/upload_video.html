@@ -65,26 +65,20 @@
     </div>
 
     <!-- ===================== TIMELINE + DISTRIBUTION ===================== -->
-    <div class="col-lg-7">
-        <div class="card-panel mb-4">
-            <h5 class="mb-3"><i class="bi bi-graph-up me-2"></i>Emotion Timeline</h5>
-            <canvas id="timelineChart" height="220"></canvas>
-            <p id="timelineEmptyState" class="text-muted text-center mt-4">
-                Upload and analyze a video to see the emotion timeline here.
-            </p>
-        </div>
+ <h5 class="mb-3">
+    <i class="bi bi-graph-up me-2"></i>Emotion Timeline
+</h5>
 
-        <div class="card-panel">
-            <h5 class="mb-3"><i class="bi bi-pie-chart-fill me-2"></i>Emotion Distribution</h5>
-            <canvas id="distributionChart" height="220"></canvas>
-        </div>
-    </div>
-
+<div class="chart-container">
+    <canvas id="timelineChart"></canvas>
 </div>
 
-{% endblock %}
+<p id="timelineEmptyState" class="text-muted text-center mt-3">
+    Upload and analyze a video to see the emotion timeline here.
+</p>  <h5 class="mb-3">
+    <i class="bi bi-pie-chart-fill me-2"></i>Emotion Distribution
+</h5>
 
-{% block extra_scripts %}
-<script src="{{ url_for('static', filename='js/charts.js') }}"></script>
-<script src="{{ url_for('static', filename='js/upload.js') }}"></script>
-{% endblock %}
+<div class="chart-container">
+    <canvas id="distributionChart"></canvas>
+</div>
