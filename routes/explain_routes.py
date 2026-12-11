@@ -1,38 +1,40 @@
 """
 routes/explain_routes.py
 ==========================
-Explainable AI blueprint (SHAP + LIME).
+Explainable AI blueprint (SHAP + LIME), computed ON DEMAND for the most
+recent analysis of each modality:
 
-Real-time, per-frame SHAP/LIME on deep CNNs or transformers is too slow
-for a live dashboard, so — as is standard practice in production XAI
-tooling — explanations are generated ON DEMAND for a captured sample:
+  - Text   : which words drove the DistilBERT sentiment prediction
+  - Face   : which regions of the last captured webcam face drove the FER
+             prediction
+  - Speech : which time segments of the last analysed audio clip drove the
+             speech emotion prediction
 
-  - Text Sentiment: SHAP + LIME explain which WORDS drove the
-    DistilBERT prediction.
-  - Facial Emotion: SHAP + LIME explain which IMAGE REGIONS drove the
-    FER prediction, using the last captured webcam frame.
+All explainer functions in utils/explainability.py return a dict with a
+"success" flag and never raise. Responses:
+  - 200 {"success": true, ...}              explanation computed
+  - 200 {"success": false, "message": ...}  explanation could not be computed
+  - 400 {"error": ...}                      nothing analysed yet (precondition)
+  - 503 {"error": ...}                      the underlying model is unavailable
 
-Both explain_text_sentiment_shap() and explain_face_emotion_shap() in
-utils/explainability.py NEVER raise — they always return a structured
-dict with a "success" flag, so these routes always respond HTTP 200
-for a *computed* result (whether SHAP succeeded or gracefully failed).
-The only 400 responses here are genuine precondition errors (no prior
-analysis / capture available yet).
-
-Each computed explanation is persisted into the shared SessionStore
-(under "shap_text", "lime_text", "shap_face", "lime_face") so the AI
-Emotion Analysis Report Generator can include real summaries.
+Successful explanations are stored in the SessionStore ("shap_text",
+"lime_text", "shap_face", "lime_face", "shap_speech", "lime_speech") so the
+PDF report can include them.
 """
 
 import logging
+import os
 
 from flask import Blueprint, render_template, jsonify
 
+from utils import model_registry
 from utils.explainability import (
     explain_text_sentiment_shap,
     explain_text_sentiment_lime,
     explain_face_emotion_shap,
     explain_face_emotion_lime,
+    explain_speech_emotion_shap,
+    explain_speech_emotion_lime,
 )
 from utils.session_store import SessionStore
 
@@ -42,6 +44,46 @@ explain_bp = Blueprint("explain", __name__)
 
 store = SessionStore()
 
+NO_TEXT = "No text analysis available yet. Run Text Sentiment Analysis first."
+NO_FACE = ("No face capture available yet. Run Live Webcam Analysis first "
+           "so a face frame can be captured for explanation.")
+NO_AUDIO = "No analysed audio available yet. Run Speech analysis (or upload a video with speech) first."
+
+
+def _respond(result, store_key):
+    if result.get("success"):
+        store.set_modality_result(store_key, result)
+    else:
+        logger.warning("%s unavailable: %s", store_key, result.get("message"))
+    return jsonify(result)
+
+
+def _text_or_none():
+    text_result = store.get_modality_result("text")
+    return text_result.get("text") if text_result else None
+
+
+def _face_detector_with_capture():
+    """Return the FER detector if a webcam face was captured, else None.
+    Never loads the model just to answer that nothing was captured."""
+    if not model_registry.is_loaded("face"):
+        return None
+    detector = model_registry.get_face_detector()
+    return detector if detector.last_face_crop is not None else None
+
+
+def _audio_path_or_none():
+    path = store.get_modality_result("voice_audio")
+    return path if path and os.path.exists(path) else None
+
+
+def _model_or_error(getter, name):
+    try:
+        return getter(), None
+    except Exception as e:
+        logger.exception("%s model unavailable", name)
+        return None, (jsonify({"error": f"The {name} model is unavailable: {e}"}), 503)
+
 
 @explain_bp.route("/")
 def explain_page():
@@ -49,134 +91,80 @@ def explain_page():
     return render_template("explain.html", active_page="explain")
 
 
+# ---------------------------------------------------------------- text
 @explain_bp.route("/text/shap", methods=["POST"])
 def explain_text_shap():
-    """
-    Run SHAP on the most recent text sentiment result.
-
-    explain_text_sentiment_shap() never raises — it internally catches
-    all exceptions and returns {"success": False, "message": "SHAP
-    explanation is currently unavailable."} instead, so this route
-    always returns HTTP 200 with a computed result. The only 400 here
-    is the precondition check below.
-    """
-    text_result = store.get_modality_result("text")
-    if not text_result or not text_result.get("text"):
-        return jsonify({
-            "error": "No text analysis available yet. Run Text Sentiment Analysis first."
-        }), 400
-
-    result = explain_text_sentiment_shap(text_result["text"])
-
-    if result.get("success"):
-        store.set_modality_result("shap_text", result)
-    else:
-        logger.warning("SHAP text explanation unavailable: %s", result.get("message"))
-
-    return jsonify(result)
-
-
-@explain_bp.route("/face/shap", methods=["POST"])
-def explain_face_shap():
-    """
-    Run SHAP on the last captured webcam face crop, using a
-    model-agnostic Image-masker explainer (see
-    utils.explainability.explain_face_emotion_shap for why this avoids
-    GradientExplainer/DeepExplainer's Keras 3.x incompatibility).
-
-    Like the text SHAP route, this never returns a 500 for an internal
-    SHAP failure — only the precondition check below is a genuine 400.
-    """
-    from routes.webcam_routes import get_detector
-
-    detector = get_detector()
-    if detector.last_face_crop is None:
-        return jsonify({
-            "error": "No face capture available yet. Run Live Webcam Analysis first "
-                     "so a face frame can be captured for explanation."
-        }), 400
-
-    result = explain_face_emotion_shap(detector.last_face_crop, detector)
-
-    if result.get("success"):
-        store.set_modality_result("shap_face", result)
-    else:
-        logger.warning("SHAP face explanation unavailable: %s", result.get("message"))
-
-    return jsonify(result)
+    text = _text_or_none()
+    if not text:
+        return jsonify({"error": NO_TEXT}), 400
+    _, err = _model_or_error(model_registry.get_text_model, "text sentiment")
+    if err:
+        return err
+    return _respond(explain_text_sentiment_shap(text), "shap_text")
 
 
 @explain_bp.route("/text/lime", methods=["POST"])
 def explain_text_lime():
-    """
-    Run LIME on the most recent text sentiment result.
-    Returns per-word local explanation + a rendered plot. UNCHANGED.
-    """
-    text_result = store.get_modality_result("text")
-    if not text_result or not text_result.get("text"):
-        return jsonify({
-            "error": "No text analysis available yet. Run Text Sentiment Analysis first."
-        }), 400
+    text = _text_or_none()
+    if not text:
+        return jsonify({"error": NO_TEXT}), 400
+    _, err = _model_or_error(model_registry.get_text_model, "text sentiment")
+    if err:
+        return err
+    return _respond(explain_text_sentiment_lime(text), "lime_text")
 
-    try:
-        result = explain_text_sentiment_lime(text_result["text"])
-    except Exception as e:
-        logger.exception("LIME text explanation failed")
-        return jsonify({"error": f"LIME explanation failed: {e}"}), 500
 
-    store.set_modality_result("lime_text", result)
-
-    return jsonify(result)
+# ---------------------------------------------------------------- face
+@explain_bp.route("/face/shap", methods=["POST"])
+def explain_face_shap():
+    detector = _face_detector_with_capture()
+    if detector is None:
+        return jsonify({"error": NO_FACE}), 400
+    return _respond(explain_face_emotion_shap(detector.last_face_crop, detector), "shap_face")
 
 
 @explain_bp.route("/face/lime", methods=["POST"])
 def explain_face_lime():
-    """
-    Run LIME on the most recently captured webcam frame to show which
-    image regions (superpixels) most influenced the predicted emotion.
-    UNCHANGED.
-    """
-    from routes.webcam_routes import get_detector
+    detector = _face_detector_with_capture()
+    if detector is None:
+        return jsonify({"error": NO_FACE}), 400
+    return _respond(explain_face_emotion_lime(detector.last_face_crop, detector), "lime_face")
 
-    detector = get_detector()
-    if detector.last_face_crop is None:
-        return jsonify({
-            "error": "No face capture available yet. Run Live Webcam Analysis first "
-                     "so a face frame can be captured for explanation."
-        }), 400
 
-    try:
-        result = explain_face_emotion_lime(detector.last_face_crop, detector)
-    except Exception as e:
-        logger.exception("LIME face explanation failed")
-        return jsonify({"error": f"LIME face explanation failed: {e}"}), 500
+# ---------------------------------------------------------------- speech
+@explain_bp.route("/speech/shap", methods=["POST"])
+def explain_speech_shap():
+    path = _audio_path_or_none()
+    if not path:
+        return jsonify({"error": NO_AUDIO}), 400
+    ser, err = _model_or_error(model_registry.get_ser_model, "speech emotion")
+    if err:
+        return err
+    return _respond(explain_speech_emotion_shap(path, ser), "shap_speech")
 
-    store.set_modality_result("lime_face", result)
 
-    return jsonify(result)
+@explain_bp.route("/speech/lime", methods=["POST"])
+def explain_speech_lime():
+    path = _audio_path_or_none()
+    if not path:
+        return jsonify({"error": NO_AUDIO}), 400
+    ser, err = _model_or_error(model_registry.get_ser_model, "speech emotion")
+    if err:
+        return err
+    return _respond(explain_speech_emotion_lime(path, ser), "lime_speech")
 
 
 @explain_bp.route("/available")
 def available_explanations():
-    """
-    Tells the frontend which explanation types can currently be run,
-    based on what data/captures are available in the session.
-
-    UPDATED: now also reports "face_shap" availability (same
-    precondition as face_lime — a captured face crop must exist).
-    """
-    from routes.webcam_routes import get_detector
-
-    text_available = store.get_modality_result("text") is not None
-    try:
-        detector = get_detector()
-        face_available = detector.last_face_crop is not None
-    except Exception:
-        face_available = False
-
+    """Which explanations can run, based on what has been analysed so far."""
+    text_available = bool(_text_or_none())
+    face_available = _face_detector_with_capture() is not None
+    speech_available = _audio_path_or_none() is not None
     return jsonify({
         "text_shap": text_available,
         "text_lime": text_available,
         "face_shap": face_available,
         "face_lime": face_available,
+        "speech_shap": speech_available,
+        "speech_lime": speech_available,
     })

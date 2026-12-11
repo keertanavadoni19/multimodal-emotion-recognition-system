@@ -144,6 +144,8 @@ def analyze_audio():
             "source": "microphone",
             "updated_at": time.time(),
         })
+        # Keep the analysed WAV so SHAP/LIME can explain this exact clip
+        store.set_modality_result("voice_audio", wav_path)
     if transcription_result.get("success") and transcription_result.get("text"):
         store.set_modality_result("transcription", transcription_result["text"])
 

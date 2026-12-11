@@ -182,6 +182,26 @@ class SpeechEmotionRecognizer:
         return {name: float(v) for name, v in zip(self.dimension_order, values)}
 
     # -------------------------------------------------------------------
+    def predict_dimensions_batch(self, signals, batch_size=4):
+        """
+        Run the model on several equal-length 16 kHz signals at once
+        (used by SHAP/LIME, which evaluate masked copies of one clip).
+        Returns an (N, 3) array ordered (arousal, dominance, valence).
+        """
+        signals = [np.asarray(s, dtype=np.float32) for s in signals]
+        out = []
+        for i in range(0, len(signals), batch_size):
+            chunk = signals[i:i + batch_size]
+            inputs = self.processor(chunk, sampling_rate=self.target_sr, return_tensors="pt", padding=True)
+            with torch.no_grad():
+                _, logits = self.model(inputs["input_values"].to(self.device))
+            values = logits.detach().cpu().numpy().astype(float)
+            for row in values:
+                named = dict(zip(self.dimension_order, row))
+                out.append([named[k] for k in DIMENSION_ORDER])
+        return np.asarray(out, dtype=float)
+
+    # -------------------------------------------------------------------
     def predict_signal(self, signal):
         if len(signal) < self.target_sr * MIN_AUDIO_SECONDS:
             raise ValueError(

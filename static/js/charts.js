@@ -114,8 +114,10 @@ function renderDoughnutChart(canvasId, distribution, existingChartRef) {
             maintainAspectRatio: false,
             plugins: {
                 legend: {
-                    position: "bottom",
-                    labels: { boxWidth: 12, padding: 14 },
+                    // Side legend in wide boxes keeps the doughnut large inside
+                    // the fixed-height chart container; bottom on narrow screens.
+                    position: (canvas.parentElement && canvas.parentElement.clientWidth >= 360) ? "right" : "bottom",
+                    labels: { boxWidth: 10, padding: 8, font: { size: 11 } },
                 },
             },
             cutout: "62%",

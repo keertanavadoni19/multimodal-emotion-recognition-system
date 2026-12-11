@@ -74,6 +74,7 @@ def process_video_job(job_id, video_path):
         voice = result["audio"].get("emotion") or {}
         if voice.get("emotion"):
             store.set_modality_result("voice", dict(voice, source="video", updated_at=time.time()))
+            store.set_modality_result("voice_audio", result["audio"].get("wav_path"))
             saved.append("voice")
 
         transcription = result["audio"].get("transcription") or {}

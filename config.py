@@ -8,6 +8,12 @@ routes/utils never hardcode values.
 
 import os
 
+# This app only uses the PyTorch transformers models. Without this,
+# transformers tries to import its TensorFlow classes (e.g. when SHAP probes
+# a model), which fails with TensorFlow 2.16 / Keras 3 and broke text SHAP.
+# Must be set before transformers is imported, so it lives here.
+os.environ.setdefault("USE_TF", "0")
+
 # ---------------------------------------------------------------------------
 # Base Paths
 # ---------------------------------------------------------------------------

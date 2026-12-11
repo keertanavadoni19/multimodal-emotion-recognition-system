@@ -244,6 +244,27 @@ class FaceEmotionDetector:
             preds = self.model.predict(face_input, verbose=0)[0]
         return preds
 
+    # -------------------------------------------------------------------
+    def predict_batch_from_face_crops(self, crops, batch_size=128):
+        """
+        Classify a batch of 64x64 grayscale face crops (pixel range 0-255)
+        in ONE model call. Accepts shape (N, 64, 64) or (N, 64, 64, 1).
+        Returns an (N, 7) probability array.
+
+        Used by SHAP/LIME: they evaluate hundreds of perturbed faces, and a
+        single batched predict is ~50x faster than one predict per image.
+        """
+        x = np.asarray(crops, dtype="float32")
+        if x.ndim == 3:
+            x = x[..., np.newaxis]
+        expected = (self.input_size[1], self.input_size[0], 1)
+        if x.ndim != 4 or x.shape[1:] != expected:
+            raise ValueError(f"Expected face crops of shape (N, 64, 64[, 1]), got {x.shape}")
+        x = x / 255.0
+        with self._lock:
+            preds = self.model.predict(x, batch_size=batch_size, verbose=0)
+        return np.asarray(preds, dtype="float64")
+
 
 def decode_image_bytes(data: bytes):
     """Decode JPEG/PNG/BMP bytes into a BGR numpy image, or None if invalid."""

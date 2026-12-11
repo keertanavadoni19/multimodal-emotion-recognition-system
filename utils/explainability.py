@@ -1,500 +1,529 @@
 """
 utils/explainability.py
 =========================
-Explainable AI module (SHAP + LIME).
+Explainable AI (SHAP + LIME) for the three model-based modalities.
 
-Implements:
-  1. SHAP for Text Sentiment  -> shap.Explainer (permutation algorithm) with
-     a text masker over the DistilBERT SST-2 model, showing per-word SHAP
-     values. Wrapped in full exception handling — SHAP failures degrade
-     gracefully instead of crashing the app.
-  2. SHAP for Facial Emotion  -> shap.Explainer (partition algorithm) with
-     an Image masker over the Keras CNN, showing per-pixel-region SHAP
-     contributions. Also wrapped in full exception handling.
-  3. LIME for Text Sentiment  -> LimeTextExplainer. UNCHANGED.
-  4. LIME for Facial Emotion  -> LimeImageExplainer. UNCHANGED.
+  Modality | Model explained                        | Features
+  ---------|----------------------------------------|------------------------------
+  Text     | DistilBERT SST-2 (predict_proba_batch) | words / tokens
+  Face     | mini_XCEPTION FER2013 (batched predict)| image regions (SHAP: blur
+           |                                        | partition, LIME: SLIC superpixels)
+  Speech   | Wav2Vec2 A/D/V regression -> emotion   | time segments of the clip
+           | probability (same mapping as the app)  | (masked to silence)
 
-UPDATED (chart sizing fix): both SHAP chart renderers now use
-figsize=(6, 4) and are saved at dpi=120 with bbox_inches="tight" (per
-the requested spec), producing a compact, consistently-sized PNG that
-pairs with the fixed-aspect-ratio responsive CSS container in
-components.css to eliminate the stretching/flickering previously seen
-during rendering. SHAP computation logic itself is unchanged — only the
-final chart's figure size/DPI changed.
+Every explanation is computed from the real model's predictions on
+perturbed copies of the user's real input. Nothing is synthesised: if an
+explanation cannot be computed, the function returns
+{"success": False, "message": <reason>} instead of a placeholder chart.
 
-NOTE ON SHAP + IMAGES / KERAS 3.x COMPATIBILITY:
-SHAP's gradient-based image explainers (DeepExplainer / GradientExplainer)
-require direct access to a model's internal computation graph / gradient
-tape, using framework-specific hooks. Keras 3.x rewrote its internals to
-be backend-agnostic (the same API can run on TensorFlow, JAX, or
-PyTorch), which broke those assumptions — DeepExplainer/GradientExplainer
-throw internal attribute/graph-access errors against a Keras 3 model.
-
-THE FIX: use the model-agnostic shap.Explainer API with an Image masker
-instead. This only requires a plain Python callable that takes a batch
-of images and returns predictions — it treats the model as a black box
-and never touches gradients or internal graph structure, so it works
-identically regardless of TensorFlow/Keras version.
-
-FIX ON TEXT SHAP (retained from prior patch):
-shap.Explainer(...) without an explicit `algorithm` auto-selects
-"partition" for text, which builds a hierarchical clustering tree over
-tokens and throws on short inputs / certain tokenization edge cases.
-Forcing algorithm="permutation" avoids clustering entirely, making it
-robust for inputs of any length.
-
-Both SHAP functions NEVER raise — any internal failure is caught,
-logged with the full traceback for debugging, and a structured
-"unavailable" response is returned so the rest of the application keeps
-working normally.
-
-Used by:
-  - routes/explain_routes.py (Explainable AI page)
+Problems fixed in this version
+------------------------------
+* Text SHAP failed on EVERY input: shap.Explainer() probes whether the model
+  is a transformers model, which makes transformers import its TensorFlow
+  classes; with TensorFlow 2.16 (Keras 3) transformers 4.42 raises. config.py
+  now sets USE_TF=0 (this app only uses the PyTorch transformers models).
+* Text SHAP crashed on one-word inputs (SHAP's Text masker builds a
+  clustering tree even for the permutation algorithm; with one token the
+  tree is empty). One token is now solved exactly: phi = f(x) - f(masked).
+* Text SHAP's evaluation budget was based on whitespace words, not SHAP's
+  regex tokens, so punctuation-heavy text could fall below 2*M+1 evals.
+* Face SHAP/LIME called Keras predict() once per perturbed image (~60 ms
+  each, 30+ s per explanation). They now use one batched predict call.
+* Face LIME used LIME's default quickshift segmentation, which splits a
+  64x64 face into only ~3 superpixels (meaningless). It now uses SLIC
+  superpixels (~35-40 regions) and mean-colour hiding.
+* LIME results now include the explained class probability, the surrogate
+  model's local fit (R^2) and signed region/word weights.
 """
 
 import io
+import os
 import base64
 import logging
 
+# Must be set before transformers is imported (see module docstring).
+os.environ.setdefault("USE_TF", "0")
+
 import numpy as np
 import matplotlib
-matplotlib.use("Agg")  # non-interactive backend, required for server-side rendering
+matplotlib.use("Agg")  # non-interactive backend for server-side rendering
 import matplotlib.pyplot as plt
 
 import shap
 from lime.lime_text import LimeTextExplainer
 from lime.lime_image import LimeImageExplainer
-from skimage.segmentation import mark_boundaries
+from lime.lime_base import LimeBase
+from skimage.segmentation import slic
 
 import config
 
 logger = logging.getLogger(__name__)
 
-# ---------------------------------------------------------------------------
-# Lazily-instantiated singletons (loading these repeatedly would be slow)
-# ---------------------------------------------------------------------------
+# Compact, consistent chart styling (charts are shown inside dashboard cards)
+_BG = "#1e1e2f"
+_POS = "#2ecc71"
+_NEG = "#e74c3c"
+_DPI = 110
+
+
+class ExplanationError(Exception):
+    """An explanation could not be computed; the message is user-facing."""
+
+
+def _fail(message, **extra):
+    out = {"success": False, "message": message}
+    out.update(extra)
+    return out
+
+
+def _fig_to_base64(fig, dpi=_DPI):
+    """Encode a matplotlib figure as a PNG data URL and close it."""
+    buf = io.BytesIO()
+    fig.savefig(buf, format="png", bbox_inches="tight", dpi=dpi, facecolor=fig.get_facecolor())
+    plt.close(fig)
+    buf.seek(0)
+    return "data:image/png;base64," + base64.b64encode(buf.read()).decode("utf-8")
+
+
+def _style_axes(ax, title):
+    ax.set_facecolor(_BG)
+    ax.set_title(title, fontsize=9, fontweight="bold", color="white")
+    ax.tick_params(colors="white", labelsize=7)
+    ax.xaxis.label.set_color("white")
+    ax.yaxis.label.set_color("white")
+    for spine in ax.spines.values():
+        spine.set_color("#555")
+
+
+def _bar_chart(labels, values, title, xlabel, max_items=10):
+    """Horizontal signed bar chart, strongest |value| at the top."""
+    pairs = sorted(zip(labels, values), key=lambda p: abs(p[1]), reverse=True)[:max_items]
+    pairs.reverse()  # barh draws bottom-up
+    height = 0.9 + 0.28 * max(len(pairs), 1)
+    fig, ax = plt.subplots(figsize=(5.2, min(height, 3.8)))
+    fig.patch.set_facecolor(_BG)
+    y = np.arange(len(pairs))
+    ax.barh(y, [v for _, v in pairs], color=[_NEG if v < 0 else _POS for _, v in pairs])
+    ax.set_yticks(y)
+    ax.set_yticklabels([str(l) for l, _ in pairs], fontsize=7)
+    ax.axvline(0, color="#888", linewidth=0.8)
+    ax.set_xlabel(xlabel, fontsize=7)
+    _style_axes(ax, title)
+    fig.tight_layout()
+    return _fig_to_base64(fig)
+
+
+def _sig(v, digits=4):
+    """Round to significant digits (not decimal places) so small but real
+    attributions are not displayed as 0."""
+    v = float(v)
+    return 0.0 if v == 0 or not np.isfinite(v) else float(f"{v:.{digits}g}")
+
+
+def _top_features(labels, values, n=5):
+    pairs = sorted(zip(labels, values), key=lambda p: abs(p[1]), reverse=True)[:n]
+    return [{"feature": str(l), "value": _sig(v)} for l, v in pairs]
+
+
 def _get_text_model():
     """Reuse the same DistilBERT instance as the Text Sentiment page."""
     from utils import model_registry
     return model_registry.get_text_model()
 
 
-def _fig_to_base64(fig, dpi=120):
-    """
-    Convert a matplotlib figure to a base64-encoded PNG string.
-
-    UPDATED: default dpi raised to 120 (per sizing spec) and
-    bbox_inches="tight" is always applied so the exported PNG has no
-    excess whitespace padding that could cause visual stretching inside
-    the fixed-max-width CSS container.
-    """
-    buf = io.BytesIO()
-    fig.savefig(buf, format="png", bbox_inches="tight", dpi=dpi)
-    plt.close(fig)
-    buf.seek(0)
-    encoded = base64.b64encode(buf.read()).decode("utf-8")
-    return f"data:image/png;base64,{encoded}"
+def _run_safely(name, fn, *args, **kwargs):
+    """Run an explainer; convert any failure into a structured error dict."""
+    try:
+        return fn(*args, **kwargs)
+    except ExplanationError as e:
+        logger.warning("%s explanation not possible: %s", name, e)
+        return _fail(str(e))
+    except Exception as e:
+        logger.error("%s explanation failed: %s", name, e, exc_info=True)
+        return _fail(f"{name} explanation failed: {type(e).__name__}: {e}")
 
 
 # =============================================================================
-# 1. SHAP for Text Sentiment
+# TEXT
 # =============================================================================
-def _render_shap_bar_chart(words, values, predicted_label, max_words=10):
-    """
-    Render a compact SHAP word-importance bar chart.
+def _text_setup(text):
+    text = (text or "").strip()
+    if not text:
+        raise ExplanationError("No text to explain.")
+    model = _get_text_model()
+    labels = [model.id2label[i] for i in sorted(model.id2label)]
 
-    UPDATED SIZING: figsize=(6, 4), dpi=120, bbox_inches="tight" (applied
-    in _fig_to_base64), plt.tight_layout() before export. This produces a
-    consistently-proportioned PNG that the CSS container in
-    components.css displays at max-width:600px with auto height,
-    preventing the stretching/flicker previously seen. Only the top
-    `max_words` (by absolute SHAP value) are shown to keep the compact
-    chart legible.
-    """
-    paired = list(zip(words, values))
-    paired.sort(key=lambda wv: abs(wv[1]), reverse=True)
-    paired = paired[:max_words]
-    paired.sort(key=lambda wv: wv[1])
+    def predict_fn(texts):
+        texts = [str(t) for t in texts]
+        return np.asarray(model.predict_proba_batch(texts), dtype=float)
 
-    display_words = [w for w, _ in paired]
-    display_values = [v for _, v in paired]
+    probs = predict_fn([text])[0]
+    class_idx = int(np.argmax(probs))
+    return text, labels, predict_fn, probs, class_idx
 
-    fig, ax = plt.subplots(figsize=(6, 4))
-    colors_list = ["#e74c3c" if v < 0 else "#2ecc71" for v in display_values]
-    y_pos = np.arange(len(display_words))
 
-    ax.barh(y_pos, display_values, color=colors_list)
-    ax.set_yticks(y_pos)
-    ax.set_yticklabels(display_words, fontsize=8)
-    ax.axvline(0, color="#555", linewidth=0.8)
-    ax.set_xlabel(f"SHAP value (impact on '{predicted_label}')", fontsize=8)
-    ax.set_title("SHAP Word Importance", fontsize=10, fontweight="bold")
-    ax.set_facecolor("#1e1e2f")
-    fig.patch.set_facecolor("#1e1e2f")
-    ax.tick_params(colors="white", labelsize=8)
-    ax.xaxis.label.set_color("white")
-    ax.title.set_color("white")
-    for spine in ax.spines.values():
-        spine.set_color("#555")
+def _explain_text_shap(text):
+    text, labels, predict_fn, probs, class_idx = _text_setup(text)
+    masker = shap.maskers.Text(tokenizer=r"\W+")
+    n_tokens = int(masker.shape(text)[1])
+    if n_tokens == 0:
+        raise ExplanationError("The text contains no words to explain.")
 
-    plt.tight_layout()
+    if n_tokens == 1:
+        # Exact Shapley value for a single feature: f(x) - f(fully masked).
+        masked = masker(np.zeros(1, dtype=bool), text)[0]
+        base = predict_fn(list(masked))[0]
+        tokens = [text]
+        values = np.array([probs[class_idx] - base[class_idx]])
+        base_value = float(base[class_idx])
+    else:
+        explainer = shap.Explainer(predict_fn, masker, output_names=labels, algorithm="permutation")
+        # Permutation SHAP needs >= 2*M+1 evaluations; use several permutations.
+        max_evals = max(2 * n_tokens + 1, min(10 * (2 * n_tokens + 1), 2000))
+        sv = explainer([text], max_evals=max_evals, silent=True)
+        tokens = [str(t) for t in sv.data[0]]
+        values = np.asarray(sv.values[0])[:, class_idx]
+        base_value = float(np.asarray(sv.base_values[0])[class_idx])
 
-    return _fig_to_base64(fig, dpi=120)
+    pairs = [(t.strip(), float(v)) for t, v in zip(tokens, values) if t.strip()]
+    if not pairs:
+        raise ExplanationError("SHAP produced no word-level values for this input.")
+    words = [w for w, _ in pairs]
+    vals = [v for _, v in pairs]
+    label = labels[class_idx]
+    return {
+        "success": True,
+        "method": "shap",
+        "modality": "text",
+        "predicted_label": label,
+        "probability": round(float(probs[class_idx]), 4),
+        "base_value": round(base_value, 4),
+        "words": words,
+        "shap_values": [_sig(v) for v in vals],
+        "top_features": _top_features(words, vals),
+        "plot_base64": _bar_chart(words, vals, f"SHAP word impact on '{label}'",
+                                  "SHAP value (change in probability)"),
+    }
 
 
 def explain_text_sentiment_shap(text: str) -> dict:
-    """
-    Run SHAP's permutation-based text explainer on the DistilBERT SST-2
-    model to compute per-word SHAP values for the predicted class.
+    """Per-word SHAP values for the predicted DistilBERT class. Never raises."""
+    return _run_safely("SHAP text", _explain_text_shap, text)
 
-    NEVER raises. Any failure (clustering errors, tokenization edge
-    cases, unexpected exceptions) is caught, logged with the full
-    traceback, and a structured "unavailable" response is returned.
 
-    Returns (success case):
-        {"success": True, "words": [...], "shap_values": [...],
-         "predicted_label": str, "plot_base64": str}
+def _explain_text_lime(text):
+    text, labels, predict_fn, probs, class_idx = _text_setup(text)
+    explainer = LimeTextExplainer(class_names=labels)
+    exp = explainer.explain_instance(
+        text, predict_fn, labels=(class_idx,),
+        num_features=config.LIME_NUM_FEATURES, num_samples=config.LIME_NUM_SAMPLES,
+    )
+    pairs = exp.as_list(label=class_idx)
+    if not pairs:
+        raise ExplanationError("LIME produced no word weights for this input.")
+    words = [w for w, _ in pairs]
+    weights = [float(w) for _, w in pairs]
+    label = labels[class_idx]
+    return {
+        "success": True,
+        "method": "lime",
+        "modality": "text",
+        "predicted_label": label,
+        "probability": round(float(probs[class_idx]), 4),
+        "local_fit_r2": round(float(exp.score), 4),
+        "words": words,
+        "lime_weights": [_sig(w) for w in weights],
+        "top_features": _top_features(words, weights),
+        "plot_base64": _bar_chart(words, weights, f"LIME word weights for '{label}'",
+                                  "Local surrogate weight"),
+    }
 
-    Returns (failure case):
-        {"success": False, "message": "SHAP explanation is currently unavailable.",
-         "words": [], "shap_values": [], "predicted_label": None, "plot_base64": None}
-    """
-    try:
-        model = _get_text_model()
 
-        def predict_fn(texts):
-            return model.predict_proba_batch(list(texts))
-
-        labels = list(model.id2label.values())  # e.g. ["NEGATIVE", "POSITIVE"]
-
-        masker = shap.maskers.Text(tokenizer=r"\W+")
-
-        # Forced permutation algorithm — avoids the hierarchical
-        # clustering step that "partition" (SHAP's default for text)
-        # performs, which is what was throwing on short/edge-case inputs.
-        explainer = shap.Explainer(
-            predict_fn,
-            masker,
-            output_names=labels,
-            algorithm="permutation",
-        )
-
-        # Scale max_evals safely with input length rather than relying
-        # purely on SHAP's "auto" default.
-        approx_token_count = max(len(text.split()), 1)
-        safe_max_evals = max(500, 2 * approx_token_count + 1)
-
-        shap_values = explainer([text], max_evals=safe_max_evals)
-
-        prediction = model.predict(text)
-        predicted_label = prediction["sentiment"]
-        class_idx = labels.index(predicted_label)
-
-        words = list(shap_values.data[0])
-        values = shap_values.values[0][:, class_idx]
-
-        filtered = [(w, float(v)) for w, v in zip(words, values) if w.strip()]
-
-        if not filtered:
-            raise ValueError("SHAP produced no usable word-level values for this input.")
-
-        words_clean = [w for w, _ in filtered]
-        values_clean = [v for _, v in filtered]
-
-        plot_base64 = _render_shap_bar_chart(words_clean, values_clean, predicted_label)
-
-        return {
-            "success": True,
-            "words": words_clean,
-            "shap_values": [round(v, 4) for v in values_clean],
-            "predicted_label": predicted_label,
-            "plot_base64": plot_base64,
-        }
-
-    except Exception as e:
-        logger.error("SHAP text explanation failed: %s", e, exc_info=True)
-        return {
-            "success": False,
-            "message": "SHAP explanation is currently unavailable.",
-            "words": [],
-            "shap_values": [],
-            "predicted_label": None,
-            "plot_base64": None,
-        }
+def explain_text_sentiment_lime(text: str) -> dict:
+    """LIME word weights for the predicted DistilBERT class. Never raises."""
+    return _run_safely("LIME text", _explain_text_lime, text)
 
 
 # =============================================================================
-# 2. SHAP for Facial Emotion (model-agnostic, Keras-version-safe)
+# FACE
 # =============================================================================
-def _render_shap_image_chart(original_gray, shap_map, predicted_emotion):
-    """
-    Render a compact, side-by-side SHAP image explanation: the original
-    face crop next to a heatmap of pixel-region SHAP contributions
-    (red = pushed toward the prediction, blue = pushed away).
+def _face_setup(face_crop, face_detector):
+    if face_crop is None:
+        raise ExplanationError("No captured face to explain. Run Live Webcam Analysis first.")
+    crop = np.asarray(face_crop)
+    h, w = config.FER_INPUT_SIZE[1], config.FER_INPUT_SIZE[0]
+    if crop.ndim == 3 and crop.shape[-1] == 1:
+        crop = crop[..., 0]
+    if crop.shape != (h, w):
+        raise ExplanationError(f"Face crop has shape {crop.shape}, expected {(h, w)}.")
+    crop = crop.astype("float32")
 
-    UPDATED SIZING: figsize=(6, 4), dpi=120, bbox_inches="tight" (via
-    _fig_to_base64), plt.tight_layout() before export — matches the
-    text-SHAP chart's sizing spec so both SHAP visualizations behave
-    identically inside the responsive CSS container.
-    """
-    fig, axes = plt.subplots(1, 2, figsize=(6, 4))
-    fig.patch.set_facecolor("#1e1e2f")
+    def predict_fn(images):
+        imgs = np.asarray(images, dtype="float32")
+        if imgs.ndim == 4 and imgs.shape[-1] == 3:  # LIME passes RGB copies
+            imgs = imgs.mean(axis=-1)
+        return face_detector.predict_batch_from_face_crops(imgs)
 
-    axes[0].imshow(original_gray, cmap="gray")
-    axes[0].set_title("Captured Face", color="white", fontsize=9)
+    probs = predict_fn(crop[np.newaxis])[0]
+    class_idx = int(np.argmax(probs))
+    return crop, predict_fn, probs, class_idx
+
+
+def _face_figure(crop, overlay, title, cmap=None, vlim=None):
+    fig, axes = plt.subplots(1, 2, figsize=(5.0, 2.6))
+    fig.patch.set_facecolor(_BG)
+    axes[0].imshow(crop, cmap="gray", vmin=0, vmax=255)
+    axes[0].set_title("Captured face", color="white", fontsize=8)
     axes[0].axis("off")
-
-    # Guard against an all-zero SHAP map (degenerate case) to avoid a
-    # vmin == vmax == 0 error in imshow's color normalization.
-    max_abs = float(np.max(np.abs(shap_map)))
-    if max_abs == 0:
-        max_abs = 1e-6
-
-    im = axes[1].imshow(shap_map, cmap="bwr", vmin=-max_abs, vmax=max_abs)
-    axes[1].set_title(f"SHAP: '{predicted_emotion}'", color="white", fontsize=9)
+    if cmap:
+        axes[1].imshow(crop, cmap="gray", vmin=0, vmax=255)
+        im = axes[1].imshow(overlay, cmap=cmap, vmin=-vlim, vmax=vlim, alpha=0.6)
+        cbar = fig.colorbar(im, ax=axes[1], fraction=0.046, pad=0.04)
+        cbar.ax.tick_params(labelsize=6, colors="white")
+    else:
+        axes[1].imshow(overlay)
+    axes[1].set_title(title, color="white", fontsize=8)
     axes[1].axis("off")
+    fig.tight_layout()
+    return _fig_to_base64(fig)
 
-    cbar = fig.colorbar(im, ax=axes[1], fraction=0.046, pad=0.04)
-    cbar.ax.tick_params(labelsize=6, colors="white")
 
-    plt.tight_layout()
+def _explain_face_shap(face_crop, face_detector):
+    crop, predict_fn, probs, class_idx = _face_setup(face_crop, face_detector)
+    labels = config.FER_EMOTION_LABELS
+    shape = crop.shape + (1,)
+    masker = shap.maskers.Image("blur(8,8)", shape)
+    explainer = shap.Explainer(predict_fn, masker, output_names=labels, algorithm="partition")
+    sv = explainer(crop.reshape((1,) + shape), max_evals=1000, batch_size=128,
+                   outputs=[class_idx], silent=True)
+    values = np.asarray(sv.values)
+    # (1, H, W, 1, n_outputs) -> (H, W)
+    shap_map = values.reshape(values.shape[0], shape[0], shape[1], -1)[0, :, :, 0]
+    max_abs = float(np.max(np.abs(shap_map)))
+    if not np.isfinite(max_abs) or max_abs == 0:
+        raise ExplanationError("SHAP values were all zero for this face; no region influenced the prediction.")
+    emotion = labels[class_idx]
 
-    return _fig_to_base64(fig, dpi=120)
+    # Region summary (3x3 grid: upper/middle/lower x left/centre/right)
+    regions = {}
+    rows = np.array_split(np.arange(shape[0]), 3)
+    cols = np.array_split(np.arange(shape[1]), 3)
+    names_r, names_c = ["upper", "middle", "lower"], ["left", "centre", "right"]
+    for i, r in enumerate(rows):
+        for j, c in enumerate(cols):
+            regions[f"{names_r[i]}-{names_c[j]}"] = float(shap_map[np.ix_(r, c)].sum())
+
+    return {
+        "success": True,
+        "method": "shap",
+        "modality": "face",
+        "predicted_emotion": emotion,
+        "confidence": round(float(probs[class_idx]), 4),
+        "base_value": round(float(np.asarray(sv.base_values).reshape(-1)[0]), 4),
+        "shap_sum": round(float(shap_map.sum()), 4),
+        "top_features": _top_features(list(regions), list(regions.values())),
+        "plot_base64": _face_figure(crop, shap_map, f"SHAP for '{emotion}' (red = supports)",
+                                    cmap="bwr", vlim=max_abs),
+    }
 
 
 def explain_face_emotion_shap(face_crop_gray_64x64, face_detector) -> dict:
-    """
-    Run a model-agnostic SHAP explanation on the facial emotion CNN
-    using shap.Explainer + an Image masker (algorithm="partition").
-
-    This deliberately avoids GradientExplainer/DeepExplainer (see the
-    module-level docstring for why those are incompatible with Keras
-    3.x) — instead it treats the model as a black box via
-    face_detector.predict_from_face_crop, which works regardless of
-    the underlying TensorFlow/Keras version.
-
-    NEVER raises. Any failure is caught, logged with the full
-    traceback, and a structured "unavailable" response is returned.
-
-    Returns (success case):
-        {"success": True, "predicted_emotion": str, "confidence": float,
-         "plot_base64": str}
-
-    Returns (failure case):
-        {"success": False, "message": "SHAP explanation is currently unavailable.",
-         "predicted_emotion": None, "confidence": None, "plot_base64": None}
-    """
-    try:
-        labels = config.FER_EMOTION_LABELS
-
-        image_shape = (config.FER_INPUT_SIZE[0], config.FER_INPUT_SIZE[1], 1)
-        input_image = face_crop_gray_64x64.astype("float32").reshape(image_shape)
-
-        def predict_fn(images):
-            """
-            SHAP calls this with a batch of perturbed images shaped
-            (N, 64, 64, 1). predict_from_face_crop expects a single
-            (64, 64) grayscale array, so loop over the batch.
-            """
-            batch_preds = []
-            for img in images:
-                gray = img.reshape(config.FER_INPUT_SIZE[0], config.FER_INPUT_SIZE[1])
-                preds = face_detector.predict_from_face_crop(gray)
-                batch_preds.append(preds)
-            return np.array(batch_preds)
-
-        # "blur" masking is SHAP's standard, well-tested default for
-        # image partition explanations.
-        masker = shap.maskers.Image("blur(8,8)", image_shape)
-
-        explainer = shap.Explainer(
-            predict_fn,
-            masker,
-            output_names=labels,
-            algorithm="partition",
-        )
-
-        # Keep max_evals modest — this is a small 64x64 image, and a
-        # live demo needs this to complete in a few seconds rather than
-        # SHAP's much larger default meant for full-size photos.
-        shap_values = explainer(
-            np.expand_dims(input_image, axis=0),
-            max_evals=300,
-            batch_size=32,
-        )
-
-        original_preds = predict_fn(np.expand_dims(input_image, axis=0))[0]
-        top_idx = int(np.argmax(original_preds))
-        predicted_emotion = labels[top_idx]
-        confidence = float(round(original_preds[top_idx], 4))
-
-        # shap_values.values shape: (1, H, W, C, num_classes)
-        class_shap_map = shap_values.values[0, :, :, 0, top_idx]
-
-        plot_base64 = _render_shap_image_chart(
-            face_crop_gray_64x64, class_shap_map, predicted_emotion
-        )
-
-        return {
-            "success": True,
-            "predicted_emotion": predicted_emotion,
-            "confidence": confidence,
-            "plot_base64": plot_base64,
-        }
-
-    except Exception as e:
-        logger.error("SHAP face explanation failed: %s", e, exc_info=True)
-        return {
-            "success": False,
-            "message": "SHAP explanation is currently unavailable.",
-            "predicted_emotion": None,
-            "confidence": None,
-            "plot_base64": None,
-        }
+    """Pixel-region SHAP for the predicted facial emotion. Never raises."""
+    return _run_safely("SHAP face", _explain_face_shap, face_crop_gray_64x64, face_detector)
 
 
-# =============================================================================
-# 3. LIME for Text Sentiment — UNCHANGED
-# =============================================================================
-def explain_text_sentiment_lime(text: str) -> dict:
-    """
-    Run LIME's text explainer on the DistilBERT SST-2 model, perturbing
-    the input by removing words and observing prediction changes, to
-    build a local linear approximation of word importance.
-
-    Returns:
-        {
-            "words": [str, ...],
-            "lime_weights": [float, ...],
-            "predicted_label": str,
-            "plot_base64": str
-        }
-    """
-    model = _get_text_model()
-    labels = list(model.id2label.values())
-
-    def predict_fn(texts):
-        return model.predict_proba_batch(list(texts))
-
-    explainer = LimeTextExplainer(class_names=labels)
-
-    prediction = model.predict(text)
-    predicted_label = prediction["sentiment"]
-    class_idx = labels.index(predicted_label)
-
-    exp = explainer.explain_instance(
-        text,
-        predict_fn,
-        num_features=config.LIME_NUM_FEATURES,
-        num_samples=config.LIME_NUM_SAMPLES,
-        labels=(class_idx,),
-    )
-
-    word_weight_pairs = exp.as_list(label=class_idx)
-    words = [w for w, _ in word_weight_pairs]
-    weights = [float(round(w, 4)) for _, w in word_weight_pairs]
-
-    fig, ax = plt.subplots(figsize=(8, max(3, len(words) * 0.4)))
-    colors = ["#e74c3c" if w < 0 else "#2ecc71" for w in weights]
-    y_pos = np.arange(len(words))
-
-    ax.barh(y_pos, weights, color=colors)
-    ax.set_yticks(y_pos)
-    ax.set_yticklabels(words, fontsize=10)
-    ax.invert_yaxis()
-    ax.axvline(0, color="#555", linewidth=0.8)
-    ax.set_xlabel(f"LIME weight (local impact on '{predicted_label}' prediction)")
-    ax.set_title("LIME Local Explanation — Text Sentiment", fontsize=12, fontweight="bold")
-    ax.set_facecolor("#1e1e2f")
-    fig.patch.set_facecolor("#1e1e2f")
-    ax.tick_params(colors="white")
-    ax.xaxis.label.set_color("white")
-    ax.title.set_color("white")
-    for spine in ax.spines.values():
-        spine.set_color("#555")
-
-    plot_base64 = _fig_to_base64(fig, dpi=110)
-
-    return {
-        "words": words,
-        "lime_weights": weights,
-        "predicted_label": predicted_label,
-        "plot_base64": plot_base64,
-    }
+def _face_segments(image_rgb):
+    gray = image_rgb[..., 0].astype(float) / 255.0
+    return slic(gray, n_segments=50, compactness=0.1, channel_axis=None, start_label=0)
 
 
-# =============================================================================
-# 4. LIME for Facial Emotion (image regions) — UNCHANGED
-# =============================================================================
-def explain_face_emotion_lime(face_crop_gray_64x64, face_detector) -> dict:
-    """
-    Run LIME's image explainer on the last captured face crop from the
-    FER model, highlighting which superpixel regions (e.g. eyes, mouth,
-    brow) most influenced the predicted emotion.
-
-    Args:
-        face_crop_gray_64x64: grayscale np.array, shape (64, 64), as
-            cached by FaceEmotionDetector.last_face_crop
-        face_detector: the FaceEmotionDetector instance (used to call
-            predict_from_face_crop for LIME's perturbation loop)
-
-    Returns:
-        {
-            "predicted_emotion": str,
-            "confidence": float,
-            "plot_base64": str
-        }
-    """
+def _explain_face_lime(face_crop, face_detector):
+    crop, predict_fn, probs, class_idx = _face_setup(face_crop, face_detector)
     labels = config.FER_EMOTION_LABELS
-
-    rgb_face = np.stack([face_crop_gray_64x64] * 3, axis=-1).astype("uint8")
-
-    def predict_fn(images_rgb):
-        batch_preds = []
-        for img_rgb in images_rgb:
-            gray = img_rgb[:, :, 0]
-            preds = face_detector.predict_from_face_crop(gray)
-            batch_preds.append(preds)
-        return np.array(batch_preds)
-
-    explainer = LimeImageExplainer()
-
-    explanation = explainer.explain_instance(
-        rgb_face,
-        predict_fn,
-        top_labels=1,
-        hide_color=0,
-        num_samples=config.LIME_NUM_SAMPLES,
+    rgb = np.stack([crop] * 3, axis=-1).astype("float64")
+    explainer = LimeImageExplainer(random_state=0)
+    exp = explainer.explain_instance(
+        rgb, predict_fn, labels=(class_idx,), top_labels=None, hide_color=None,
+        num_samples=config.LIME_NUM_SAMPLES, batch_size=128,
+        segmentation_fn=_face_segments, random_seed=0,
     )
+    n_segments = int(len(np.unique(exp.segments)))
+    weights = dict(exp.local_exp[class_idx])
+    if not weights:
+        raise ExplanationError("LIME produced no region weights for this face.")
 
-    original_preds = predict_fn(np.expand_dims(rgb_face, axis=0))[0]
-    top_idx = int(np.argmax(original_preds))
-    predicted_emotion = labels[top_idx]
-    confidence = float(round(original_preds[top_idx], 4))
-
-    temp, mask = explanation.get_image_and_mask(
-        label=top_idx,
-        positive_only=True,
-        num_features=6,
-        hide_rest=False,
-    )
-    boundary_img = mark_boundaries(temp / 255.0, mask)
-
-    fig, axes = plt.subplots(1, 2, figsize=(7, 3.5))
-    fig.patch.set_facecolor("#1e1e2f")
-
-    axes[0].imshow(face_crop_gray_64x64, cmap="gray")
-    axes[0].set_title("Captured Face", color="white", fontsize=11)
-    axes[0].axis("off")
-
-    axes[1].imshow(boundary_img)
-    axes[1].set_title(f"LIME: Regions -> '{predicted_emotion}'", color="white", fontsize=11)
-    axes[1].axis("off")
-
-    plot_base64 = _fig_to_base64(fig, dpi=110)
+    # Colour superpixels by signed weight: green supports, red opposes.
+    seg = exp.segments
+    max_w = max(abs(w) for w in weights.values()) or 1e-9
+    heat = np.zeros(seg.shape, dtype=float)
+    for s_id, w in weights.items():
+        heat[seg == s_id] = w
+    emotion = labels[class_idx]
+    top = sorted(weights.items(), key=lambda kv: abs(kv[1]), reverse=True)[:6]
+    plot = _face_figure(crop, heat, f"LIME regions for '{emotion}'", cmap="RdYlGn", vlim=max_w)
+    # Region centroids give a human-readable location for the top superpixels
+    top_features = []
+    for s_id, w in top:
+        ys, xs = np.nonzero(seg == s_id)
+        vert = ["upper", "middle", "lower"][min(int(ys.mean() / seg.shape[0] * 3), 2)]
+        horiz = ["left", "centre", "right"][min(int(xs.mean() / seg.shape[1] * 3), 2)]
+        top_features.append({"feature": f"region {s_id} ({vert}-{horiz})", "value": _sig(w)})
 
     return {
-        "predicted_emotion": predicted_emotion,
-        "confidence": confidence,
-        "plot_base64": plot_base64,
+        "success": True,
+        "method": "lime",
+        "modality": "face",
+        "predicted_emotion": emotion,
+        "confidence": round(float(probs[class_idx]), 4),
+        "local_fit_r2": round(float(exp.score[class_idx] if isinstance(exp.score, dict) else exp.score), 4),
+        "num_superpixels": n_segments,
+        "top_features": top_features,
+        "plot_base64": plot,
     }
+
+
+def explain_face_emotion_lime(face_crop_gray_64x64, face_detector) -> dict:
+    """LIME superpixel explanation for the predicted facial emotion. Never raises."""
+    return _run_safely("LIME face", _explain_face_lime, face_crop_gray_64x64, face_detector)
+
+
+# =============================================================================
+# SPEECH (time-segment attribution)
+# =============================================================================
+SPEECH_MAX_SEGMENTS = 10
+SPEECH_MIN_SEGMENT_SEC = 0.4
+SPEECH_MAX_SECONDS = 20.0
+SPEECH_LIME_SAMPLES = 60
+
+
+def _speech_setup(wav_path, ser_model):
+    if not wav_path or not os.path.exists(wav_path):
+        raise ExplanationError("No recorded audio to explain. Run Speech analysis first.")
+    import librosa
+    from utils.speech_emotion import dimensions_to_distribution
+
+    signal, _ = librosa.load(wav_path, sr=ser_model.target_sr, mono=True)
+    sr = ser_model.target_sr
+    if len(signal) < 0.5 * sr:
+        raise ExplanationError("Audio is too short to explain (need at least 0.5 s).")
+    if len(signal) > SPEECH_MAX_SECONDS * sr:
+        signal = signal[: int(SPEECH_MAX_SECONDS * sr)]
+    duration = len(signal) / sr
+    n_seg = int(np.clip(round(duration / SPEECH_MIN_SEGMENT_SEC), 2, SPEECH_MAX_SEGMENTS))
+    bounds = np.linspace(0, len(signal), n_seg + 1).astype(int)
+
+    labels = list(config.UNIFIED_EMOTIONS)
+
+    def masked_signals(masks):
+        out = []
+        for m in masks:
+            s = signal.copy()
+            for k, keep in enumerate(m):
+                if not keep:
+                    s[bounds[k]:bounds[k + 1]] = 0.0
+            out.append(s)
+        return out
+
+    def predict_fn(masks):
+        """Binary segment masks -> unified-emotion probabilities (N, 7)."""
+        masks = np.asarray(masks)
+        dims = ser_model.predict_dimensions_batch(masked_signals(masks))
+        rows = []
+        for a, d, v in np.clip(dims, 0.0, 1.0):
+            dist, _ = dimensions_to_distribution(a, d, v)
+            rows.append([dist[e] for e in labels])
+        return np.asarray(rows, dtype=float)
+
+    probs = predict_fn(np.ones((1, n_seg)))[0]
+    class_idx = int(np.argmax(probs))
+    seg_labels = [f"{bounds[k] / sr:.1f}-{bounds[k + 1] / sr:.1f}s" for k in range(n_seg)]
+    return signal, sr, bounds, labels, predict_fn, probs, class_idx, seg_labels
+
+
+def _speech_figure(signal, sr, bounds, values, title):
+    fig, ax = plt.subplots(figsize=(5.4, 2.4))
+    fig.patch.set_facecolor(_BG)
+    t = np.arange(len(signal)) / sr
+    step = max(1, len(signal) // 4000)
+    max_v = max(float(np.max(np.abs(values))), 1e-9)
+    for k, v in enumerate(values):
+        ax.axvspan(bounds[k] / sr, bounds[k + 1] / sr, color=_POS if v >= 0 else _NEG,
+                   alpha=0.15 + 0.65 * abs(v) / max_v, linewidth=0)
+        ax.axvline(bounds[k] / sr, color="#888", linewidth=0.4)
+    ax.plot(t[::step], signal[::step], color="#e5e7eb", linewidth=0.4, alpha=0.45)
+    ax.set_xlim(0, len(signal) / sr)
+    ax.set_xlabel("time (s)  -  green supports, red opposes", fontsize=7)
+    ax.set_yticks([])
+    _style_axes(ax, title)
+    fig.tight_layout()
+    return _fig_to_base64(fig)
+
+
+def _explain_speech_shap(wav_path, ser_model):
+    signal, sr, bounds, labels, predict_fn, probs, class_idx, seg_labels = _speech_setup(wav_path, ser_model)
+    n = len(seg_labels)
+    background = np.zeros((1, n))
+    explainer = shap.Explainer(predict_fn, shap.maskers.Independent(background, max_samples=1),
+                               output_names=labels, algorithm="permutation")
+    sv = explainer(np.ones((1, n)), max_evals=2 * (2 * n + 1), silent=True)
+    values = np.asarray(sv.values[0])[:, class_idx]
+    emotion = labels[class_idx]
+    return {
+        "success": True,
+        "method": "shap",
+        "modality": "speech",
+        "predicted_emotion": emotion,
+        "confidence": round(float(probs[class_idx]), 4),
+        "base_value": round(float(np.asarray(sv.base_values[0])[class_idx]), 4),
+        "segments": seg_labels,
+        "shap_values": [_sig(v) for v in values],
+        "top_features": _top_features(seg_labels, values),
+        "plot_base64": _speech_figure(signal, sr, bounds, values, f"SHAP: segments vs '{emotion}'"),
+    }
+
+
+def explain_speech_emotion_shap(wav_path, ser_model) -> dict:
+    """SHAP over time segments for the predicted speech emotion. Never raises."""
+    return _run_safely("SHAP speech", _explain_speech_shap, wav_path, ser_model)
+
+
+def _explain_speech_lime(wav_path, ser_model, num_samples=SPEECH_LIME_SAMPLES):
+    signal, sr, bounds, labels, predict_fn, probs, class_idx, seg_labels = _speech_setup(wav_path, ser_model)
+    n = len(seg_labels)
+    rng = np.random.RandomState(0)
+    data = rng.randint(0, 2, size=(num_samples, n))
+    data[0, :] = 1  # first row is the unmodified clip, as in lime_image
+    preds = predict_fn(data)
+    # Cosine distance to the original (all-ones) mask, as LIME does for images
+    norms = np.linalg.norm(data, axis=1)
+    cos = np.where(norms > 0, data.sum(axis=1) / (norms * np.sqrt(n) + 1e-12), 0.0)
+    distances = 1.0 - cos
+    kernel_width = 0.25
+
+    def kernel(d):
+        return np.sqrt(np.exp(-(d ** 2) / kernel_width ** 2))
+
+    base = LimeBase(kernel, random_state=0)
+    _, exp_list, score, _ = base.explain_instance_with_data(
+        data, preds, distances, class_idx, num_features=n)
+    weights = np.zeros(n)
+    for k, w in exp_list:
+        weights[int(k)] = w
+    emotion = labels[class_idx]
+    return {
+        "success": True,
+        "method": "lime",
+        "modality": "speech",
+        "predicted_emotion": emotion,
+        "confidence": round(float(probs[class_idx]), 4),
+        "local_fit_r2": round(float(score), 4),
+        "segments": seg_labels,
+        "lime_weights": [_sig(w) for w in weights],
+        "top_features": _top_features(seg_labels, weights),
+        "plot_base64": _speech_figure(signal, sr, bounds, weights, f"LIME: segments vs '{emotion}'"),
+    }
+
+
+def explain_speech_emotion_lime(wav_path, ser_model) -> dict:
+    """LIME over time segments for the predicted speech emotion. Never raises."""
+    return _run_safely("LIME speech", _explain_speech_lime, wav_path, ser_model)

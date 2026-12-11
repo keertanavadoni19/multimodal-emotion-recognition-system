@@ -1,243 +1,137 @@
 /**
  * explain.js
  * ===========
- * Explainable AI page interactivity (SHAP + LIME).
+ * Explainable AI page (SHAP + LIME for text, face and speech).
  *
- * Responsibilities:
- *   - Poll /explain/available to enable/disable the 4 explanation buttons
- *     based on whether prior analyses (text, face capture) exist
- *   - Trigger each explanation endpoint on button click, show a spinner
- *     while it computes, then render the returned base64 plot image
+ * - Polls /explain/available to enable buttons for modalities that have
+ *   been analysed.
+ * - One shared runner for all six explanations: guards against double
+ *   clicks, shows a spinner, and handles the three response kinds:
+ *     HTTP 400/503 {error}            -> precondition / model problem
+ *     HTTP 200 {success:false,message} -> explanation could not be computed
+ *     HTTP 200 {success:true,...}      -> render chart + top features
  *
- * UPDATED (glitch fix): runShapExplanation() now guards against
- * duplicate/concurrent invocations. Previously, rapid double-clicks on
- * a SHAP button fired two overlapping fetch() calls; whichever response
- * happened to resolve second would overwrite the <img> src again,
- * causing a visible flicker between two renders of the chart. A simple
- * "is this button already generating?" flag (stored on the button's
- * own dataset) now makes a second click while a request is in flight a
- * no-op, so the chart is generated exactly once per explicit click, as
- * required. The LIME handlers are UNCHANGED.
+ * FIX: the previous LIME-face handler passed errorId:"limeFaceResult" and
+ * no resultId, so resultBox was null and the result never displayed.
  */
 
 (function () {
-    const shapAvailBadge = document.getElementById("shapAvailBadge");
-    const shapFaceAvailBadge = document.getElementById("shapFaceAvailBadge");
-    const limeTextAvailBadge = document.getElementById("limeTextAvailBadge");
-    const limeFaceAvailBadge = document.getElementById("limeFaceAvailBadge");
+    const EXPLANATIONS = [
+        { key: "text_shap", url: "/explain/text/shap", prefix: "shapText" },
+        { key: "text_lime", url: "/explain/text/lime", prefix: "limeText" },
+        { key: "face_shap", url: "/explain/face/shap", prefix: "shapFace" },
+        { key: "face_lime", url: "/explain/face/lime", prefix: "limeFace" },
+        { key: "speech_shap", url: "/explain/speech/shap", prefix: "shapSpeech" },
+        { key: "speech_lime", url: "/explain/speech/lime", prefix: "limeSpeech" },
+    ];
 
-    const runShapBtn = document.getElementById("runShapBtn");
-    const runShapFaceBtn = document.getElementById("runShapFaceBtn");
-    const runLimeTextBtn = document.getElementById("runLimeTextBtn");
-    const runLimeFaceBtn = document.getElementById("runLimeFaceBtn");
+    const el = (id) => document.getElementById(id);
+
+    function cap(s) {
+        return typeof capitalize === "function" ? capitalize(s) : String(s || "");
+    }
+
+    function escapeHtml(s) {
+        return String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+    }
 
     // -------------------------------------------------------------------
-    // Check availability on load
+    // Availability
     // -------------------------------------------------------------------
     function refreshAvailability() {
         fetch("/explain/available")
             .then((res) => res.json())
             .then((data) => {
-                setAvailability(shapAvailBadge, runShapBtn, data.text_shap);
-                setAvailability(shapFaceAvailBadge, runShapFaceBtn, data.face_shap);
-                setAvailability(limeTextAvailBadge, runLimeTextBtn, data.text_lime);
-                setAvailability(limeFaceAvailBadge, runLimeFaceBtn, data.face_lime);
+                EXPLANATIONS.forEach(({ key, prefix }) => {
+                    const badge = el(prefix + "Badge");
+                    const btn = el(prefix + "Btn");
+                    const ok = !!data[key];
+                    if (badge) {
+                        badge.textContent = ok ? "Ready" : "Not Available";
+                        badge.className = "badge " + (ok ? "bg-success" : "bg-secondary");
+                    }
+                    if (btn && btn.dataset.generating !== "true") btn.disabled = !ok;
+                });
             })
             .catch((err) => console.error("Failed to fetch /explain/available:", err));
     }
 
-    function setAvailability(badgeEl, btnEl, isAvailable) {
-        if (badgeEl) {
-            badgeEl.textContent = isAvailable ? "Ready" : "Not Available";
-            badgeEl.className = isAvailable ? "badge bg-success" : "badge bg-secondary";
-        }
-        if (btnEl) {
-            // Respect an in-flight generation lock: don't re-enable a
-            // button mid-request just because availability refreshed.
-            if (btnEl.dataset.generating !== "true") {
-                btnEl.disabled = !isAvailable;
-            }
-        }
+    // -------------------------------------------------------------------
+    // Rendering
+    // -------------------------------------------------------------------
+    function summaryLine(data) {
+        const label = data.predicted_label || data.predicted_emotion;
+        const prob = data.probability ?? data.confidence;
+        const parts = [`Explaining <strong>${escapeHtml(cap(label))}</strong>`];
+        if (typeof prob === "number") parts.push(`model probability ${Math.round(prob * 100)}%`);
+        if (typeof data.base_value === "number") parts.push(`SHAP base value ${data.base_value.toFixed(3)}`);
+        if (typeof data.local_fit_r2 === "number") parts.push(`LIME local fit R² ${data.local_fit_r2.toFixed(2)}`);
+        if (data.num_superpixels) parts.push(`${data.num_superpixels} superpixels`);
+        return parts.join(" · ");
     }
 
-    document.addEventListener("DOMContentLoaded", refreshAvailability);
+    function featuresHtml(features) {
+        if (!Array.isArray(features) || !features.length) return "";
+        const fmt = (v) => {
+            const a = Math.abs(v);
+            if (a === 0) return "0";
+            return a < 0.001 ? v.toExponential(2) : v.toFixed(4);
+        };
+        return features.map((f) => {
+            const positive = f.value >= 0;
+            return `<li><span class="xai-feature">${escapeHtml(f.feature)}</span>` +
+                `<span class="xai-value ${positive ? "xai-pos" : "xai-neg"}">${positive ? "+" : ""}${fmt(f.value)}</span></li>`;
+        }).join("");
+    }
+
+    function render(prefix, data) {
+        el(prefix + "Img").src = data.plot_base64;
+        el(prefix + "Summary").innerHTML = summaryLine(data);
+        el(prefix + "Features").innerHTML = featuresHtml(data.top_features);
+    }
 
     // -------------------------------------------------------------------
-    // Generic handler for a SHAP endpoint that may return
-    // { success: false, message } as a graceful, non-crashing failure.
-    // Used by both the text-SHAP and face-SHAP buttons.
-    //
-    // FIX: guarded against duplicate/concurrent clicks via
-    // button.dataset.generating, so the chart is generated exactly
-    // once per click and overlapping requests can never race each
-    // other and cause a visible flicker.
+    // Runner
     // -------------------------------------------------------------------
-    function runShapExplanation({ url, button, spinnerId, errorId, resultId, onSuccess }) {
-        // Guard: if a request for this button is already in flight,
-        // ignore this click entirely instead of firing a second fetch.
-        if (button.dataset.generating === "true") {
-            return;
-        }
-        button.dataset.generating = "true";
+    function run({ url, prefix }) {
+        const btn = el(prefix + "Btn");
+        if (!btn || btn.dataset.generating === "true") return;
+        btn.dataset.generating = "true";
+        btn.disabled = true;
 
-        const spinner = document.getElementById(spinnerId);
-        const errorBox = document.getElementById(errorId);
-        const resultBox = document.getElementById(resultId);
-
+        const spinner = el(prefix + "Spinner");
+        const errorBox = el(prefix + "Error");
+        const resultBox = el(prefix + "Result");
         errorBox.classList.add("d-none");
         resultBox.classList.add("d-none");
         spinner.classList.remove("d-none");
-        button.disabled = true;
+
+        const showError = (msg) => {
+            errorBox.textContent = msg;
+            errorBox.classList.remove("d-none");
+        };
 
         fetch(url, { method: "POST" })
-            .then((res) => res.json())
+            .then((res) => res.json().catch(() => ({ error: `Server returned HTTP ${res.status}` })))
             .then((data) => {
-                spinner.classList.add("d-none");
-
-                // Precondition-level error (e.g. no prior analysis/capture) —
-                // returned as HTTP 400 with an "error" key.
-                if (data.error) {
-                    errorBox.textContent = data.error;
-                    errorBox.classList.remove("d-none");
-                    return;
-                }
-
-                // SHAP ran but failed internally — a graceful, non-crashing
-                // failure returned as HTTP 200 with success: false.
-                if (data.success === false) {
-                    errorBox.textContent = data.message || "SHAP explanation is currently unavailable.";
-                    errorBox.classList.remove("d-none");
-                    return;
-                }
-
-                // Success — set the image src exactly once, then reveal
-                // the (already-sized, non-flickering) container.
-                onSuccess(data);
+                if (data.error) return showError(data.error);
+                if (data.success === false) return showError(data.message || "Explanation could not be computed.");
+                if (!data.plot_base64) return showError("The server returned no explanation chart.");
+                render(prefix, data);
                 resultBox.classList.remove("d-none");
             })
-            .catch((err) => {
-                spinner.classList.add("d-none");
-                errorBox.textContent = "SHAP explanation is currently unavailable.";
-                errorBox.classList.remove("d-none");
-                console.error("SHAP request failed:", err);
-            })
+            .catch((err) => showError("Explanation request failed: " + err.message))
             .finally(() => {
-                // Release the generation lock and re-enable the button
-                // only after the request has fully settled, regardless
-                // of outcome.
-                button.dataset.generating = "false";
-                button.disabled = false;
-            });
-    }
-
-    // -------------------------------------------------------------------
-    // SHAP — Text Sentiment
-    // -------------------------------------------------------------------
-    if (runShapBtn) {
-        runShapBtn.addEventListener("click", function () {
-            runShapExplanation({
-                url: "/explain/text/shap",
-                button: runShapBtn,
-                spinnerId: "shapSpinner",
-                errorId: "shapError",
-                resultId: "shapResult",
-                onSuccess: (data) => {
-                    document.getElementById("shapPlotImg").src = data.plot_base64;
-                },
-            });
-        });
-    }
-
-    // -------------------------------------------------------------------
-    // SHAP — Facial Emotion
-    // -------------------------------------------------------------------
-    if (runShapFaceBtn) {
-        runShapFaceBtn.addEventListener("click", function () {
-            runShapExplanation({
-                url: "/explain/face/shap",
-                button: runShapFaceBtn,
-                spinnerId: "shapFaceSpinner",
-                errorId: "shapFaceError",
-                resultId: "shapFaceResult",
-                onSuccess: (data) => {
-                    document.getElementById("shapFacePlotImg").src = data.plot_base64;
-                    document.getElementById("shapFacePrediction").textContent =
-                        `${capitalize(data.predicted_emotion)} (${Math.round(data.confidence * 100)}%)`;
-                },
-            });
-        });
-    }
-
-    // -------------------------------------------------------------------
-    // LIME — Text Sentiment (UNCHANGED)
-    // -------------------------------------------------------------------
-    if (runLimeTextBtn) {
-        runLimeTextBtn.addEventListener("click", function () {
-            runExplanation({
-                url: "/explain/text/lime",
-                button: runLimeTextBtn,
-                spinnerId: "limeTextSpinner",
-                errorId: "limeTextError",
-                resultId: "limeTextResult",
-                onSuccess: (data) => {
-                    document.getElementById("limeTextPlotImg").src = data.plot_base64;
-                },
-            });
-        });
-    }
-
-    // -------------------------------------------------------------------
-    // LIME — Facial Emotion (UNCHANGED)
-    // -------------------------------------------------------------------
-    if (runLimeFaceBtn) {
-        runLimeFaceBtn.addEventListener("click", function () {
-            runExplanation({
-                url: "/explain/face/lime",
-                button: runLimeFaceBtn,
-                spinnerId: "limeFaceSpinner",
-                errorId: "limeFaceResult",
-                onSuccess: (data) => {
-                    document.getElementById("limeFacePlotImg").src = data.plot_base64;
-                    document.getElementById("limeFacePrediction").textContent =
-                        `${capitalize(data.predicted_emotion)} (${Math.round(data.confidence * 100)}%)`;
-                },
-            });
-        });
-    }
-
-    // -------------------------------------------------------------------
-    // Shared explanation-runner helper (UNCHANGED — still used by LIME)
-    // -------------------------------------------------------------------
-    function runExplanation({ url, button, spinnerId, errorId, resultId, onSuccess }) {
-        const spinner = document.getElementById(spinnerId);
-        const errorBox = document.getElementById(errorId);
-        const resultBox = document.getElementById(resultId);
-
-        errorBox.classList.add("d-none");
-        resultBox.classList.add("d-none");
-        spinner.classList.remove("d-none");
-        button.disabled = true;
-
-        fetch(url, { method: "POST" })
-            .then((res) => res.json())
-            .then((data) => {
                 spinner.classList.add("d-none");
-                button.disabled = false;
-
-                if (data.error) {
-                    errorBox.textContent = data.error;
-                    errorBox.classList.remove("d-none");
-                    return;
-                }
-
-                onSuccess(data);
-                resultBox.classList.remove("d-none");
-            })
-            .catch((err) => {
-                spinner.classList.add("d-none");
-                button.disabled = false;
-                errorBox.textContent = "Explanation request failed: " + err.message;
-                errorBox.classList.remove("d-none");
+                btn.dataset.generating = "false";
+                refreshAvailability();
             });
     }
+
+    EXPLANATIONS.forEach((cfg) => {
+        const btn = el(cfg.prefix + "Btn");
+        if (btn) btn.addEventListener("click", () => run(cfg));
+    });
+
+    refreshAvailability();
 })();

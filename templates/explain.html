@@ -3,155 +3,75 @@
 {% block title %}Explainable AI | MERS{% endblock %}
 {% block page_heading %}Explainable AI — SHAP & LIME{% endblock %}
 
+{% macro xai_card(prefix, title, icon, description, note) %}
+<div class="col-lg-6">
+    <div class="card-panel h-100">
+        <div class="d-flex justify-content-between align-items-center mb-2">
+            <h6 class="mb-0"><i class="bi {{ icon }} me-2"></i>{{ title }}</h6>
+            <span id="{{ prefix }}Badge" class="badge bg-secondary">Checking...</span>
+        </div>
+        <p class="text-muted small mb-2">{{ description }}</p>
+        <button id="{{ prefix }}Btn" class="btn btn-outline-warning btn-sm w-100" disabled>
+            <i class="bi bi-lightbulb-fill"></i> Run {{ title }}
+        </button>
+        {% if note %}<p class="text-muted small mt-1 mb-0"><i class="bi bi-hourglass-split"></i> {{ note }}</p>{% endif %}
+
+        <div id="{{ prefix }}Spinner" class="text-center mt-3 d-none">
+            <div class="spinner-border spinner-border-sm text-warning" role="status"></div>
+            <span class="text-muted small ms-2">Computing explanation from the model...</span>
+        </div>
+
+        <div id="{{ prefix }}Error" class="alert alert-danger small mt-3 mb-0 d-none"></div>
+
+        <div id="{{ prefix }}Result" class="mt-3 d-none">
+            <div class="xai-chart">
+                <img id="{{ prefix }}Img" src="" alt="{{ title }} chart">
+            </div>
+            <p id="{{ prefix }}Summary" class="small text-muted mt-2 mb-1"></p>
+            <ul id="{{ prefix }}Features" class="xai-features"></ul>
+        </div>
+    </div>
+</div>
+{% endmacro %}
+
 {% block content %}
 
-<div class="alert alert-info d-flex align-items-start gap-2 mb-4">
-    <i class="bi bi-info-circle-fill fs-5 mt-1"></i>
+<div class="alert alert-info d-flex align-items-start gap-2 mb-3 small">
+    <i class="bi bi-info-circle-fill fs-6"></i>
     <div>
-        <strong>How this works:</strong> Explanations are generated on-demand from your
-        <em>most recent</em> analyses. Run Text Sentiment Analysis and/or Live Webcam
-        Analysis first, then come back here and click a button below. Each explanation
-        takes a few seconds to compute (SHAP/LIME perturb the input many times to
-        measure feature importance). If SHAP is ever unable to generate an explanation
-        for a given input, a clear message will be shown here instead of an error page.
+        Explanations are computed on demand from the real models, using your <em>most recent</em>
+        text analysis, webcam face capture and speech recording. Green / positive values support the
+        predicted class; red / negative values push against it. If an explanation cannot be computed,
+        the reason is shown instead of a chart.
     </div>
 </div>
 
-<div class="row g-4">
+<h6 class="xai-section-title"><i class="bi bi-chat-left-text-fill me-2"></i>Text sentiment (DistilBERT)</h6>
+<div class="row g-3 mb-4">
+    {{ xai_card("shapText", "SHAP — Text", "bi-braces-asterisk",
+                "Permutation SHAP: each word's contribution to the predicted sentiment probability.", "") }}
+    {{ xai_card("limeText", "LIME — Text", "bi-layers-half",
+                "Local surrogate model fitted on sentences with words removed.", "") }}
+</div>
 
-    <!-- ===================== TEXT SHAP ===================== -->
-    <div class="col-lg-6">
-        <div class="card-panel">
-            <div class="d-flex justify-content-between align-items-center mb-3">
-                <h5 class="mb-0"><i class="bi bi-braces-asterisk me-2"></i>SHAP — Text Sentiment</h5>
-                <span id="shapAvailBadge" class="badge bg-secondary">Checking...</span>
-            </div>
-            <p class="text-muted small">
-                Shows which words pushed the DistilBERT prediction toward or away from
-                the predicted sentiment class.
-            </p>
-            <button id="runShapBtn" class="btn btn-outline-warning w-100" disabled>
-                <i class="bi bi-lightbulb-fill"></i> Run SHAP Explanation
-            </button>
+<h6 class="xai-section-title"><i class="bi bi-person-bounding-box me-2"></i>Facial emotion (mini_XCEPTION)</h6>
+<div class="row g-3 mb-4">
+    {{ xai_card("shapFace", "SHAP — Face", "bi-braces-asterisk",
+                "Partition SHAP over blurred image regions of the last captured webcam face.",
+                "Usually 5-15 seconds.") }}
+    {{ xai_card("limeFace", "LIME — Face", "bi-grid-3x3-gap-fill",
+                "LIME over ~35-40 SLIC superpixels (eyes, brows, mouth...) of the captured face.",
+                "Usually a few seconds.") }}
+</div>
 
-            <div id="shapSpinner" class="text-center mt-3 d-none">
-                <div class="spinner-border spinner-border-sm text-warning" role="status"></div>
-                <span class="text-muted small ms-2">Computing SHAP values...</span>
-            </div>
-
-            <div id="shapError" class="alert alert-danger mt-3 d-none"></div>
-
-            <div id="shapResult" class="mt-3 d-none">
-                <div class="shap-chart-container">
-                    <img id="shapPlotImg" class="shap-plot-img" src="" alt="SHAP explanation">
-                </div>
-            </div>
-        </div>
-    </div>
-
-    <!-- ===================== FACE SHAP (NEW) ===================== -->
-    <div class="col-lg-6">
-        <div class="card-panel">
-            <div class="d-flex justify-content-between align-items-center mb-3">
-                <h5 class="mb-0"><i class="bi bi-braces-asterisk me-2"></i>SHAP — Facial Emotion</h5>
-                <span id="shapFaceAvailBadge" class="badge bg-secondary">Checking...</span>
-            </div>
-            <p class="text-muted small">
-                Highlights which image regions pushed the CNN's prediction toward or
-                away from the predicted emotion, using a model-agnostic SHAP explainer
-                (compatible with Keras 3.x — no gradient access required).
-            </p>
-            <button id="runShapFaceBtn" class="btn btn-outline-warning w-100" disabled>
-                <i class="bi bi-lightbulb-fill"></i> Run SHAP Face Explanation
-            </button>
-            <p class="text-muted small mt-2 mb-0">
-                <i class="bi bi-hourglass-split"></i> May take a few seconds to compute.
-            </p>
-
-            <div id="shapFaceSpinner" class="text-center mt-3 d-none">
-                <div class="spinner-border spinner-border-sm text-warning" role="status"></div>
-                <span class="text-muted small ms-2">Computing SHAP pixel-region values...</span>
-            </div>
-
-            <div id="shapFaceError" class="alert alert-danger mt-3 d-none"></div>
-
-            <div id="shapFaceResult" class="mt-3 d-none text-center">
-                <div class="shap-chart-container">
-                    <img id="shapFacePlotImg" class="shap-plot-img" src="" alt="SHAP face explanation">
-                </div>
-                <div class="mt-2">
-                    <span class="text-muted small">Predicted: </span>
-                    <span id="shapFacePrediction" class="badge bg-info">--</span>
-                </div>
-            </div>
-        </div>
-    </div>
-
-    <!-- ===================== TEXT LIME (UNCHANGED) ===================== -->
-    <div class="col-lg-6">
-        <div class="card-panel">
-            <div class="d-flex justify-content-between align-items-center mb-3">
-                <h5 class="mb-0"><i class="bi bi-layers-half me-2"></i>LIME — Text Sentiment</h5>
-                <span id="limeTextAvailBadge" class="badge bg-secondary">Checking...</span>
-            </div>
-            <p class="text-muted small">
-                Local surrogate model explanation: perturbs words in the sentence and
-                observes how the prediction changes.
-            </p>
-            <button id="runLimeTextBtn" class="btn btn-outline-warning w-100" disabled>
-                <i class="bi bi-lightbulb-fill"></i> Run LIME Explanation
-            </button>
-
-            <div id="limeTextSpinner" class="text-center mt-3 d-none">
-                <div class="spinner-border spinner-border-sm text-warning" role="status"></div>
-                <span class="text-muted small ms-2">Computing LIME weights...</span>
-            </div>
-
-            <div id="limeTextError" class="alert alert-danger mt-3 d-none"></div>
-
-            <div id="limeTextResult" class="mt-3 d-none">
-                <img id="limeTextPlotImg" class="explain-plot-img" src="" alt="LIME text explanation">
-            </div>
-        </div>
-    </div>
-
-    <!-- ===================== FACE LIME (UNCHANGED) ===================== -->
-    <div class="col-lg-6">
-        <div class="card-panel">
-            <div class="d-flex justify-content-between align-items-center mb-3">
-                <h5 class="mb-0"><i class="bi bi-person-bounding-box me-2"></i>LIME — Facial Emotion</h5>
-                <span id="limeFaceAvailBadge" class="badge bg-secondary">Checking...</span>
-            </div>
-            <p class="text-muted small">
-                Highlights which regions of your captured face (e.g. eyes, mouth, brow)
-                most influenced the predicted facial emotion, using superpixel
-                segmentation.
-            </p>
-            <button id="runLimeFaceBtn" class="btn btn-outline-warning w-100" disabled>
-                <i class="bi bi-lightbulb-fill"></i> Run LIME Face Explanation
-            </button>
-            <p class="text-muted small mt-2 mb-0">
-                <i class="bi bi-hourglass-split"></i> This may take 5-15 seconds — LIME
-                perturbs the image ~500 times to identify important regions.
-            </p>
-
-            <div id="limeFaceSpinner" class="text-center mt-3 d-none">
-                <div class="spinner-border spinner-border-sm text-warning" role="status"></div>
-                <span class="text-muted small ms-2">Perturbing image regions and re-running FER model...</span>
-            </div>
-
-            <div id="limeFaceError" class="alert alert-danger mt-3 d-none"></div>
-
-            <div id="limeFaceResult" class="mt-3 d-none text-center">
-                <img id="limeFacePlotImg" class="explain-plot-img" src="" alt="LIME face explanation">
-                <div class="mt-2">
-                    <span class="text-muted small">Predicted: </span>
-                    <span id="limeFacePrediction" class="badge bg-info">--</span>
-                </div>
-            </div>
-        </div>
-    </div>
-
+<h6 class="xai-section-title"><i class="bi bi-mic-fill me-2"></i>Speech emotion (Wav2Vec2)</h6>
+<div class="row g-3">
+    {{ xai_card("shapSpeech", "SHAP — Speech", "bi-braces-asterisk",
+                "Permutation SHAP over time segments of the last analysed clip (segments silenced when masked).",
+                "Runs the speech model ~40 times: can take a minute on CPU.") }}
+    {{ xai_card("limeSpeech", "LIME — Speech", "bi-soundwave",
+                "LIME over time segments: which parts of the recording drove the predicted emotion.",
+                "Runs the speech model 60 times: can take a minute or more on CPU.") }}
 </div>
 
 {% endblock %}
