@@ -19,7 +19,7 @@ import logging
 
 from flask import Blueprint, render_template, jsonify
 
-from utils.fusion_engine import FusionEngine
+from utils.fusion_engine import FusionEngine, collect_session_modalities
 from utils.session_store import SessionStore
 
 logger = logging.getLogger(__name__)
@@ -43,11 +43,12 @@ def available_modalities():
     in the session store, so the UI can show checkmarks/greyed-out
     cards for face/voice/text/behavior before the user clicks "Fuse".
     """
-    modalities = {
-        "face": store.get_modality_result("face_video") is not None,
-        "voice": store.get_modality_result("voice") is not None,
-        "text": store.get_modality_result("text") is not None,
-        "behavior": store.get_modality_result("behavior") is not None,
+    results, timestamps = collect_session_modalities(store)
+    modalities = {m: results[m] is not None for m in results}
+    modalities["details"] = {
+        m: {"available": results[m] is not None, "timestamp": timestamps[m],
+            "source": (results[m] or {}).get("source") if isinstance(results[m], dict) else None}
+        for m in results
     }
     return jsonify(modalities)
 
@@ -60,12 +61,9 @@ def run_fusion():
     automatically excluded and remaining weights are re-normalized
     (handled inside FusionEngine).
     """
-    face_result = store.get_modality_result("face_video")
-    voice_result = store.get_modality_result("voice")
-    text_result = store.get_modality_result("text")
-    behavior_result = store.get_modality_result("behavior")
+    results, timestamps = collect_session_modalities(store)
 
-    if not any([face_result, voice_result, text_result, behavior_result]):
+    if not any(results.values()):
         return jsonify({
             "error": "No modality data available yet. Please run at least "
                      "one of: Webcam, Upload Video, Speech, or Text analysis first."
@@ -73,15 +71,21 @@ def run_fusion():
 
     try:
         fusion_result = engine.fuse(
-            face_result=face_result,
-            voice_result=voice_result,
-            text_result=text_result,
-            behavior_result=behavior_result,
+            face_result=results["face"],
+            voice_result=results["voice"],
+            text_result=results["text"],
+            behavior_result=results["behavior"],
+            timestamps=timestamps,
         )
+    except ValueError as e:
+        # Data exists but none of it is usable (e.g. failed analyses)
+        return jsonify({"error": str(e)}), 400
     except Exception as e:
         logger.exception("Fusion failed")
         return jsonify({"error": f"Fusion failed: {e}"}), 500
 
+    face = results["face"]
+    fusion_result["face_source"] = face.get("source") if face else None
     # Persist final fused result for Results + Explainability pages
     store.set_modality_result("fusion", fusion_result)
 

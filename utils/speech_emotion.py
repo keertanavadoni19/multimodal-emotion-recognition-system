@@ -3,24 +3,36 @@ utils/speech_emotion.py
 =========================
 Speech Emotion Recognition (SER) module.
 
-Wraps a pretrained Wav2Vec2 model (audeering/wav2vec2-large-robust-12-ft-
-emotion-msp-dim) that outputs continuous DIMENSIONAL predictions:
-    arousal    (calm <-> excited)
-    dominance  (submissive <-> dominant)
-    valence    (negative <-> positive)
+Model: audeering/wav2vec2-large-robust-12-ft-emotion-msp-dim
+  * wav2vec2-large-robust pruned to 12 transformer layers, fine-tuned on
+    MSP-Podcast for DIMENSIONAL emotion regression.
+  * Input: raw 16 kHz mono waveform.
+  * Output: pooled hidden states + 3 regression "logits" in the order
+    [arousal, dominance, valence], each roughly in the range 0...1
+    (see https://github.com/audeering/w2v2-how-to).
+  * Licence: CC BY-NC-SA 4.0 (non-commercial use only).
 
-This is a real, publicly available, widely-cited pretrained SER model —
-NOT a discrete 7-class classifier. Since the rest of this platform
-(face FER, fusion, results UI) uses a discrete emotion taxonomy, this
-module maps the dimensional (arousal, dominance, valence) output into
-discrete emotion buckets using a documented, deterministic heuristic
-(a simplified circumplex-model mapping). This is a standard, legitimate
-technique in affective computing — not a workaround — but it should be
-described in your demo as "dimensional-to-categorical mapping," which
-adds a genuinely interesting technical talking point to your presentation.
+BUG FIXED
+---------
+The previous code loaded this checkpoint with
+``Wav2Vec2ForSequenceClassification``. That class expects a ``projector``
+layer plus a ``classifier`` Linear layer, while this checkpoint stores a
+regression head named ``classifier.dense`` / ``classifier.out_proj``. The
+mismatching weights were silently skipped and transformers RANDOMLY
+initialised the head, so every prediction was noise.
 
-Used by:
-  - routes/speech_routes.py (Speech Emotion Recognition + Speech-to-Text page)
+We now rebuild the architecture published with the model (Wav2Vec2Model
+encoder -> mean pooling over time -> RegressionHead: dropout, dense, tanh,
+dropout, out_proj) and refuse to start if any head weight is missing from
+the checkpoint, so a random head can never be used again.
+
+Dimensional -> categorical mapping
+----------------------------------
+The rest of the platform uses 7 discrete emotions. The real model outputs
+(A, D, V) are converted to a distribution with a softmax over negative
+distances to emotion prototypes (config.SER_PAD_PROTOTYPES). The result is
+labelled ``probability_source = "dimensional_mapping"`` - it is a
+transparent heuristic on top of real model outputs, not a 7-class model.
 """
 
 import logging
@@ -28,156 +40,187 @@ import logging
 import numpy as np
 import librosa
 import torch
-from transformers import Wav2Vec2Processor, Wav2Vec2ForSequenceClassification
+import torch.nn as nn
+from transformers import Wav2Vec2FeatureExtractor
+from transformers.models.wav2vec2.modeling_wav2vec2 import (
+    Wav2Vec2Model,
+    Wav2Vec2PreTrainedModel,
+)
 
 import config
 
 logger = logging.getLogger(__name__)
 
+DIMENSION_ORDER = ("arousal", "dominance", "valence")
+MIN_AUDIO_SECONDS = 0.5
+
+
+class RegressionHead(nn.Module):
+    """Regression head as published with the audeering model."""
+
+    def __init__(self, model_config):
+        super().__init__()
+        self.dense = nn.Linear(model_config.hidden_size, model_config.hidden_size)
+        self.dropout = nn.Dropout(model_config.final_dropout)
+        self.out_proj = nn.Linear(model_config.hidden_size, model_config.num_labels)
+
+    def forward(self, features):
+        x = self.dropout(features)
+        x = self.dense(x)
+        x = torch.tanh(x)
+        x = self.dropout(x)
+        return self.out_proj(x)
+
+
+class EmotionModel(Wav2Vec2PreTrainedModel):
+    """wav2vec2 encoder + mean pooling + regression head (A, D, V)."""
+
+    def __init__(self, model_config):
+        super().__init__(model_config)
+        self.config = model_config
+        self.wav2vec2 = Wav2Vec2Model(model_config)
+        self.classifier = RegressionHead(model_config)
+        self.post_init()
+
+    def forward(self, input_values):
+        outputs = self.wav2vec2(input_values)
+        hidden_states = outputs[0]
+        hidden_states = torch.mean(hidden_states, dim=1)
+        logits = self.classifier(hidden_states)
+        return hidden_states, logits
+
+
+def load_emotion_model(name_or_path, cache_dir=None):
+    """
+    Load EmotionModel and verify that NO head weight was randomly
+    initialised. Raises RuntimeError otherwise.
+    """
+    model, info = EmotionModel.from_pretrained(
+        name_or_path, cache_dir=cache_dir, output_loading_info=True
+    )
+    missing = [k for k in info.get("missing_keys", []) if "masked_spec_embed" not in k]
+    head_missing = [k for k in missing if k.startswith("classifier.")]
+    if head_missing or missing:
+        raise RuntimeError(
+            "Speech emotion checkpoint does not match the expected architecture; "
+            f"missing weights would be randomly initialised: {missing[:10]}"
+        )
+    if model.config.num_labels != 3:
+        raise RuntimeError(
+            f"Expected 3 regression outputs (arousal, dominance, valence), "
+            f"got num_labels={model.config.num_labels}"
+        )
+    unexpected = info.get("unexpected_keys", [])
+    if unexpected:
+        logger.info("Ignoring unused checkpoint weights: %s", unexpected[:10])
+    return model
+
+
+def dimensions_to_distribution(arousal, dominance, valence):
+    """
+    Map (A, D, V) in [0, 1] to a probability distribution over
+    config.UNIFIED_EMOTIONS using softmax(-distance / T) to prototype points.
+    Returns (distribution_dict, top_emotion).
+    """
+    point = np.array([arousal, dominance, valence], dtype=np.float64)
+    shrink = config.SER_PROTOTYPE_SHRINK
+    names, dists = [], []
+    for emotion in config.UNIFIED_EMOTIONS:
+        p, a, d = config.SER_PAD_PROTOTYPES[emotion]
+        # PAD in [-1, 1] -> model space [0, 1], shrunk toward the centre
+        proto = 0.5 + 0.5 * shrink * np.array([a, d, p], dtype=np.float64)
+        names.append(emotion)
+        dists.append(np.linalg.norm(point - proto))
+    logits = -np.array(dists) / config.SER_SOFTMAX_TEMPERATURE
+    logits -= logits.max()
+    probs = np.exp(logits)
+    probs /= probs.sum()
+    distribution = {n: round(float(p), 4) for n, p in zip(names, probs)}
+    top = names[int(np.argmax(probs))]
+    return distribution, top
+
 
 class SpeechEmotionRecognizer:
     """
-    Loads the pretrained Wav2Vec2 dimensional SER model once and exposes
-    predict(wav_path) -> discrete emotion + confidence + probabilities
-    + raw (arousal, dominance, valence) values.
+    Loads the pretrained dimensional SER model once and exposes
+    predict(wav_path) / predict_signal(signal).
     """
 
-    def __init__(self):
-        cache_dir = config.SER_MODEL_DIR
+    def __init__(self, model_name=None, cache_dir=None):
+        model_name = model_name or config.SER_MODEL_NAME
+        cache_dir = cache_dir if cache_dir is not None else config.SER_MODEL_DIR
 
-        logger.info("Loading Wav2Vec2 processor and model: %s", config.SER_MODEL_NAME)
-        self.processor = Wav2Vec2Processor.from_pretrained(
-            config.SER_MODEL_NAME, cache_dir=cache_dir
-        )
-        self.model = Wav2Vec2ForSequenceClassification.from_pretrained(
-            config.SER_MODEL_NAME, cache_dir=cache_dir
-        )
+        logger.info("Loading Wav2Vec2 feature extractor and model: %s", model_name)
+        # Only the feature extractor (normalisation, 16 kHz) is needed - the
+        # tokenizer part of Wav2Vec2Processor is for CTC speech recognition.
+        self.processor = Wav2Vec2FeatureExtractor.from_pretrained(model_name, cache_dir=cache_dir)
+        self.model = load_emotion_model(model_name, cache_dir=cache_dir)
         self.model.eval()
 
         self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
         self.model.to(self.device)
+        self.target_sr = 16000
 
-        self.target_sr = 16000  # Wav2Vec2 expects 16kHz mono audio
+        id2label = getattr(self.model.config, "id2label", None) or {}
+        labels = [str(id2label.get(i, "")).lower() for i in range(3)]
+        self.dimension_order = tuple(labels) if set(labels) == set(DIMENSION_ORDER) else DIMENSION_ORDER
 
     # -------------------------------------------------------------------
     def _load_audio(self, wav_path):
-        """Load and resample audio to 16kHz mono using librosa."""
-        signal, sr = librosa.load(wav_path, sr=self.target_sr, mono=True)
+        signal, _ = librosa.load(wav_path, sr=self.target_sr, mono=True)
         return signal
 
     # -------------------------------------------------------------------
-    def _map_dimensions_to_emotion(self, arousal, dominance, valence):
-        """
-        Map continuous (arousal, dominance, valence) in [0, 1] to one of
-        the 7 discrete UNIFIED_EMOTIONS using a circumplex-model-inspired
-        heuristic. Thresholds are centered at 0.5 (the model's typical
-        neutral midpoint).
-
-        This mapping is a deliberate simplification for demo purposes,
-        documented here rather than hidden:
-
-            high arousal + high valence            -> happy
-            high arousal + low valence + dominance  -> angry
-            high arousal + low valence + submissive -> fear
-            low arousal  + low valence              -> sad
-            high arousal + very low valence (sharp)  -> disgust
-            mid arousal  + high valence + high dominance -> surprise
-            everything near center                  -> neutral
-        """
-        A, D, V = arousal, dominance, valence
-
-        # Distance from true neutral center (0.5, 0.5, 0.5)
-        dist_from_neutral = np.sqrt((A - 0.5) ** 2 + (D - 0.5) ** 2 + (V - 0.5) ** 2)
-
-        if dist_from_neutral < 0.12:
-            probs_hint = "neutral"
-        elif V >= 0.55 and A >= 0.55:
-            probs_hint = "happy"
-        elif V >= 0.55 and A < 0.45 and D >= 0.5:
-            probs_hint = "surprise"
-        elif V < 0.45 and A >= 0.55 and D >= 0.5:
-            probs_hint = "angry"
-        elif V < 0.45 and A >= 0.5 and D < 0.45:
-            probs_hint = "fear"
-        elif V < 0.4 and A < 0.45:
-            probs_hint = "sad"
-        elif V < 0.35 and A >= 0.4:
-            probs_hint = "disgust"
-        else:
-            probs_hint = "neutral"
-
-        return probs_hint
+    def predict_dimensions(self, signal):
+        """Run the model on a 16 kHz mono float signal -> dict of A/D/V."""
+        signal = np.asarray(signal, dtype=np.float32)
+        inputs = self.processor(signal, sampling_rate=self.target_sr, return_tensors="pt")
+        input_values = inputs["input_values"].to(self.device)
+        with torch.no_grad():
+            _, logits = self.model(input_values)
+        values = logits[0].detach().cpu().numpy().astype(float)
+        return {name: float(v) for name, v in zip(self.dimension_order, values)}
 
     # -------------------------------------------------------------------
-    def _build_probability_distribution(self, arousal, dominance, valence, top_emotion):
-        """
-        Construct a plausible full probability distribution across all 7
-        unified emotions, centered on the top predicted emotion, with
-        the spread scaled by how far the dimensional values are from
-        neutral (more extreme values -> more confident/peaked distribution).
-        This gives the frontend a full bar chart to render, matching the
-        UX of the FER and text sentiment modules.
-        """
-        A, D, V = arousal, dominance, valence
-        intensity = float(np.clip(np.sqrt((A - 0.5) ** 2 + (V - 0.5) ** 2) * 2, 0.15, 0.95))
-
-        emotions = config.UNIFIED_EMOTIONS
-        base = (1.0 - intensity) / len(emotions)
-        probs = {e: base for e in emotions}
-        probs[top_emotion] = probs.get(top_emotion, 0) + intensity
-
-        # Normalize to sum to 1.0
-        total = sum(probs.values())
-        probs = {k: round(v / total, 4) for k, v in probs.items()}
-        return probs
-
-    # -------------------------------------------------------------------
-    def predict(self, wav_path):
-        """
-        Run the full SER pipeline on a WAV file path.
-
-        Returns:
-            {
-                "emotion": str,
-                "confidence": float,
-                "probabilities": {emotion: prob, ...},
-                "raw_dimensions": {"arousal": float, "dominance": float, "valence": float}
-            }
-        """
-        signal = self._load_audio(wav_path)
-
-        if len(signal) < self.target_sr * 0.3:  # less than 0.3s of audio
+    def predict_signal(self, signal):
+        if len(signal) < self.target_sr * MIN_AUDIO_SECONDS:
             raise ValueError(
                 "Audio too short for reliable emotion recognition "
-                "(need at least ~0.5 seconds of speech)."
+                f"(need at least {MIN_AUDIO_SECONDS} seconds of speech)."
             )
+        if float(np.max(np.abs(signal))) < 1e-4:
+            raise ValueError("Audio is silent - no speech detected.")
 
-        inputs = self.processor(
-            signal, sampling_rate=self.target_sr, return_tensors="pt", padding=True
+        raw = self.predict_dimensions(signal)
+        arousal, dominance, valence = (
+            float(np.clip(raw[k], 0.0, 1.0)) for k in DIMENSION_ORDER
         )
-        input_values = inputs.input_values.to(self.device)
-
-        with torch.no_grad():
-            outputs = self.model(input_values)
-            logits = outputs.logits.squeeze().cpu().numpy()
-
-        # This model outputs 3 continuous values: [arousal, dominance, valence]
-        # already roughly scaled to [0, 1] by the model's training setup
-        arousal, dominance, valence = [float(np.clip(v, 0.0, 1.0)) for v in logits[:3]]
-
-        top_emotion = self._map_dimensions_to_emotion(arousal, dominance, valence)
-        probabilities = self._build_probability_distribution(
-            arousal, dominance, valence, top_emotion
-        )
-        confidence = probabilities[top_emotion]
+        probabilities, top_emotion = dimensions_to_distribution(arousal, dominance, valence)
 
         return {
             "emotion": top_emotion,
-            "confidence": round(confidence, 4),
+            "confidence": probabilities[top_emotion],
             "probabilities": probabilities,
+            "probability_source": "dimensional_mapping",
             "raw_dimensions": {
                 "arousal": round(arousal, 4),
                 "dominance": round(dominance, 4),
                 "valence": round(valence, 4),
             },
+            "duration_sec": round(len(signal) / self.target_sr, 2),
         }
+
+    # -------------------------------------------------------------------
+    def predict(self, wav_path):
+        """
+        Returns:
+            {
+                "emotion": str,
+                "confidence": float,
+                "probabilities": {emotion: prob, ...},
+                "probability_source": "dimensional_mapping",
+                "raw_dimensions": {"arousal", "dominance", "valence"},
+                "duration_sec": float
+            }
+        """
+        return self.predict_signal(self._load_audio(wav_path))

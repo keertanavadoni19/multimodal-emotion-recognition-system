@@ -16,11 +16,10 @@
             </div>
 
             <div class="video-frame">
-                <img id="webcamStream" src="{{ url_for('webcam.stream') }}"
-                     alt="Live webcam feed"
-                     onerror="handleStreamError()"
-                     onload="handleStreamLoad()">
+                <img id="webcamStream" data-src="{{ url_for('webcam.stream') }}"
+                     alt="Live webcam feed">
             </div>
+            <div id="webcamError" class="alert alert-danger mt-3 d-none"></div>
 
             <div class="d-flex gap-2 mt-3">
                 <button class="btn btn-outline-danger btn-sm" id="stopCameraBtn">
@@ -29,7 +28,15 @@
                 <button class="btn btn-outline-light btn-sm" id="restartCameraBtn">
                     <i class="bi bi-arrow-clockwise"></i> Restart Feed
                 </button>
+                <button class="btn btn-success btn-sm" id="saveWebcamBtn">
+                    <i class="bi bi-save-fill"></i> Save for Fusion
+                </button>
             </div>
+            <p class="text-muted small mt-2 mb-0">
+                Live predictions are averaged over a rolling window and saved automatically
+                for Feature Fusion while a face is visible.
+                <span id="webcamSavedBadge" class="badge bg-secondary ms-1">Not saved yet</span>
+            </p>
         </div>
     </div>
 

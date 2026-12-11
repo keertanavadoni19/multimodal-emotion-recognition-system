@@ -3,34 +3,38 @@ routes/webcam_routes.py
 ========================
 Live Webcam Analysis blueprint.
 
-Opens the server-side webcam (via OpenCV), detects faces frame-by-frame,
-runs the pretrained FER model on each detected face, draws a bounding box
-+ label + confidence, and streams the result to the browser as an
-MJPEG stream (multipart/x-mixed-replace) — the standard, reliable way to
-show a "live" annotated video feed in a browser without WebRTC complexity.
+Opens the server-side webcam (cross-platform, see utils/camera.py), detects
+faces frame-by-frame, runs the pretrained FER model on each detected face,
+draws a bounding box + label + confidence, and streams the result to the
+browser as an MJPEG stream (multipart/x-mixed-replace).
 
-Also exposes a JSON endpoint that returns the latest prediction so the
-frontend can update charts/progress bars in real time alongside the video.
+Live predictions are now also AGGREGATED over a rolling window
+(config.WEBCAM_RESULT_WINDOW_SEC) and saved into the SessionStore under
+"face_webcam" so that Feature Fusion, the Results page and the PDF report
+can use live webcam results (previously they were only displayed).
 """
 
+import collections
 import logging
 import threading
 import time
 
 import cv2
+import numpy as np
 from flask import Blueprint, render_template, Response, jsonify
 
 import config
-from utils.face_emotion import FaceEmotionDetector
+from utils import camera as cam
+from utils import model_registry
+from utils.face_emotion import summarize_face_timeline
+from utils.session_store import SessionStore
 
 logger = logging.getLogger(__name__)
 
 webcam_bp = Blueprint("webcam", __name__)
 
-# ---------------------------------------------------------------------------
-# Shared state between the MJPEG generator and the JSON polling endpoint.
-# Protected with a lock since Flask's dev server is threaded.
-# ---------------------------------------------------------------------------
+store = SessionStore()
+
 _state_lock = threading.Lock()
 _latest_result = {
     "emotion": None,
@@ -39,111 +43,135 @@ _latest_result = {
     "face_detected": False,
     "timestamp": None,
 }
-
-_camera = None
-_camera_lock = threading.Lock()
-_detector = None
+_history = collections.deque(maxlen=config.WEBCAM_TIMELINE_MAX_POINTS)
+_session_start = None
+_last_store_write = 0.0
+STORE_WRITE_INTERVAL_SEC = 1.0
+MAX_CONSECUTIVE_READ_FAILURES = 50
 
 
 def get_detector():
-    """Lazily instantiate the FER detector (loads the Keras model once)."""
-    global _detector
-    if _detector is None:
-        logger.info("Loading Facial Emotion Recognition model...")
-        _detector = FaceEmotionDetector()
-        logger.info("FER model loaded.")
-    return _detector
+    """Shared, lazily-loaded FER detector (also used by explain/report routes)."""
+    return model_registry.get_face_detector()
 
 
 def get_camera():
-    """Lazily open the webcam (index 0). Reused across requests."""
-    global _camera
-    with _camera_lock:
-        if _camera is None or not _camera.isOpened():
-            _camera = cv2.VideoCapture(0, cv2.CAP_DSHOW)  # CAP_DSHOW = fast open on Windows
-            _camera.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
-            _camera.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
-            if not _camera.isOpened():
-                logger.error("Could not open webcam (index 0).")
-    return _camera
+    """Open (or reuse) the shared server webcam. Returns None if unavailable."""
+    return cam.open_camera()
 
 
 def release_camera():
-    """Release the webcam device cleanly."""
-    global _camera
-    with _camera_lock:
-        if _camera is not None:
-            _camera.release()
-            _camera = None
+    cam.release_camera()
+
+
+def _window_entries(now):
+    if config.WEBCAM_RESULT_WINDOW_SEC <= 0:
+        return list(_history)
+    cutoff = now - config.WEBCAM_RESULT_WINDOW_SEC
+    return [h for h in _history if h["timestamp"] >= cutoff]
+
+
+def record_prediction(result, now=None, force_store=False):
+    """
+    Update the live state + rolling history and (throttled) persist the
+    aggregated live result for fusion. Separated from the generator so it
+    can be unit-tested without a camera.
+    """
+    global _last_store_write, _session_start
+    now = time.time() if now is None else now
+    with _state_lock:
+        if _session_start is None:
+            _session_start = now
+        _latest_result.update({
+            "emotion": result["emotion"],
+            "confidence": result["confidence"],
+            "probabilities": result["probabilities"],
+            "face_detected": result["face_detected"],
+            "timestamp": now,
+        })
+        _history.append({
+            "timestamp": now,
+            "timestamp_sec": round(now - _session_start, 2),
+            "face_detected": bool(result["face_detected"]),
+            "emotion": result["emotion"] if result["face_detected"] else None,
+            "confidence": result["confidence"] if result["face_detected"] else 0.0,
+            "probabilities": result["probabilities"] if result["face_detected"] else {},
+        })
+        should_store = force_store or (now - _last_store_write) >= STORE_WRITE_INTERVAL_SEC
+        entries = _window_entries(now) if should_store else None
+        if should_store:
+            _last_store_write = now
+
+    if should_store:
+        return save_live_summary(entries)
+    return None
+
+
+def save_live_summary(entries=None):
+    """Store the aggregated live webcam result (only if a face was seen)."""
+    if entries is None:
+        with _state_lock:
+            entries = _window_entries(time.time())
+    summary = summarize_face_timeline(entries, source="webcam")
+    if summary["dominant_emotion"] is None:
+        # No face in the window: do NOT overwrite older valid data with an
+        # empty result - fusion simply won't get a fresh webcam result.
+        return None
+    summary["window_sec"] = config.WEBCAM_RESULT_WINDOW_SEC
+    store.set_modality_result("face_webcam", summary)
+    return summary
+
+
+def reset_live_state():
+    global _session_start, _last_store_write
+    with _state_lock:
+        _history.clear()
+        _session_start = None
+        _last_store_write = 0.0
+        _latest_result.update({"emotion": None, "confidence": 0.0, "probabilities": {},
+                               "face_detected": False, "timestamp": None})
+
+
+def _message_frame(text):
+    img = np.zeros((config.CAMERA_FRAME_HEIGHT, config.CAMERA_FRAME_WIDTH, 3), dtype=np.uint8)
+    cv2.putText(img, text, (20, config.CAMERA_FRAME_HEIGHT // 2), cv2.FONT_HERSHEY_SIMPLEX,
+                0.7, (0, 0, 255), 2)
+    return cam.encode_jpeg(img)
 
 
 def generate_frames():
-    """
-    Generator that yields JPEG-encoded frames annotated with face
-    bounding box + emotion label + confidence, formatted as an MJPEG
-    multipart stream.
-    """
+    """Yield annotated MJPEG frames from the shared camera."""
     detector = get_detector()
-    camera = get_camera()
     frame_count = 0
+    failures = 0
+    last_result = None
 
     while True:
-        if camera is None or not camera.isOpened():
-            camera = get_camera()
-            time.sleep(0.5)
+        success, frame = cam.read_frame()
+        if not success or frame is None:
+            failures += 1
+            if failures >= MAX_CONSECUTIVE_READ_FAILURES:
+                logger.warning("Webcam stopped delivering frames; ending stream.")
+                msg = _message_frame("Camera stopped / unavailable")
+                if msg:
+                    yield cam.mjpeg_part(msg)
+                return
+            time.sleep(0.05)
             continue
-
-        success, frame = camera.read()
-        if not success:
-            logger.warning("Failed to read frame from webcam.")
-            time.sleep(0.1)
-            continue
-
+        failures = 0
         frame_count += 1
+        annotated = frame.copy()
 
-        # Skip frames for performance (config.WEBCAM_FRAME_SKIP)
-        run_inference = (frame_count % config.WEBCAM_FRAME_SKIP == 0)
+        if frame_count % config.WEBCAM_FRAME_SKIP == 0 or last_result is None:
+            last_result = detector.predict(frame, cache=True)
+            record_prediction(last_result)
 
-        annotated_frame = frame.copy()
+        if last_result and last_result.get("face_detected"):
+            annotated = detector.draw_annotations(annotated, last_result)
 
-        if run_inference:
-            result = detector.predict(frame)
-
-            with _state_lock:
-                _latest_result["emotion"] = result["emotion"]
-                _latest_result["confidence"] = result["confidence"]
-                _latest_result["probabilities"] = result["probabilities"]
-                _latest_result["face_detected"] = result["face_detected"]
-                _latest_result["timestamp"] = time.time()
-
-            annotated_frame = detector.draw_annotations(annotated_frame, result)
-        else:
-            # Reuse last known box/label on skipped frames so the video
-            # doesn't flicker between "no annotation" and "annotation"
-            with _state_lock:
-                last = dict(_latest_result)
-            if last.get("face_detected"):
-                annotated_frame = detector.draw_annotations(
-                    annotated_frame,
-                    {
-                        "face_detected": True,
-                        "emotion": last["emotion"],
-                        "confidence": last["confidence"],
-                        "bbox": detector.last_bbox,
-                    },
-                )
-
-        ret, buffer = cv2.imencode(
-            ".jpg", annotated_frame, [int(cv2.IMWRITE_JPEG_QUALITY), config.JPEG_QUALITY]
-        )
-        if not ret:
-            continue
-
-        frame_bytes = buffer.tobytes()
-        yield (
-            b"--frame\r\n"
-            b"Content-Type: image/jpeg\r\n\r\n" + frame_bytes + b"\r\n"
-        )
+        jpeg = cam.encode_jpeg(annotated)
+        if jpeg:
+            yield cam.mjpeg_part(jpeg)
 
 
 @webcam_bp.route("/")
@@ -155,6 +183,14 @@ def webcam_page():
 @webcam_bp.route("/stream")
 def stream():
     """MJPEG video stream endpoint, used as the `src` of an <img> tag."""
+    if get_camera() is None:
+        status = cam.camera_status()
+        return jsonify({"error": status["error"] or "Webcam unavailable"}), 503
+    try:
+        get_detector()
+    except Exception as e:
+        logger.exception("FER model failed to load")
+        return jsonify({"error": f"Facial emotion model unavailable: {e}"}), 503
     return Response(
         generate_frames(),
         mimetype="multipart/x-mixed-replace; boundary=frame",
@@ -163,17 +199,31 @@ def stream():
 
 @webcam_bp.route("/latest")
 def latest():
-    """
-    JSON polling endpoint — frontend calls this every ~500ms to update
-    the emotion label, confidence bar, and live probability chart
-    without needing to decode the video stream itself.
-    """
+    """JSON polling endpoint with the latest prediction."""
     with _state_lock:
-        return jsonify(dict(_latest_result))
+        data = dict(_latest_result)
+    data["camera"] = cam.camera_status()
+    data["saved_for_fusion"] = store.has("face_webcam")
+    return jsonify(data)
+
+
+@webcam_bp.route("/save", methods=["POST"])
+def save():
+    """Explicitly save the current rolling-window webcam result for fusion."""
+    summary = save_live_summary()
+    if summary is None:
+        return jsonify({"error": "No face has been detected in the recent webcam window."}), 400
+    return jsonify({"status": "saved", "result": {k: v for k, v in summary.items() if k != "timeline"}})
+
+
+@webcam_bp.route("/status")
+def status():
+    return jsonify(cam.camera_status())
 
 
 @webcam_bp.route("/stop", methods=["POST"])
 def stop():
     """Release the webcam device (called when user navigates away)."""
+    save_live_summary()
     release_camera()
     return jsonify({"status": "camera released"})

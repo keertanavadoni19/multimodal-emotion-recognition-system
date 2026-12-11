@@ -27,6 +27,35 @@
     const probabilityBars = document.getElementById("probabilityBars");
     const stopCameraBtn = document.getElementById("stopCameraBtn");
     const restartCameraBtn = document.getElementById("restartCameraBtn");
+    const saveWebcamBtn = document.getElementById("saveWebcamBtn");
+    const webcamSavedBadge = document.getElementById("webcamSavedBadge");
+    const webcamError = document.getElementById("webcamError");
+
+    function showWebcamError(msg) {
+        if (!webcamError) return;
+        webcamError.textContent = msg || "";
+        webcamError.classList.toggle("d-none", !msg);
+    }
+
+    function startStream() {
+        if (!streamImg) return;
+        showWebcamError(null);
+        if (streamStatus) {
+            streamStatus.textContent = "Connecting...";
+            streamStatus.className = "badge bg-secondary";
+        }
+        streamImg.onload = window.handleStreamLoad;
+        streamImg.onerror = function () {
+            window.handleStreamError();
+            // The server answers 503 + JSON when the camera/model is unavailable
+            fetch(streamImg.dataset.src)
+                .then((res) => (res.headers.get("content-type") || "").includes("json") ? res.json() : null)
+                .then((data) => { if (data && data.error) showWebcamError(data.error); })
+                .catch(() => {});
+        };
+        // Cache-bust so the browser opens a fresh MJPEG connection
+        streamImg.src = streamImg.dataset.src + "?t=" + Date.now();
+    }
 
     // -------------------------------------------------------------------
     // Stream load/error handlers (called via inline onload/onerror in HTML)
@@ -60,6 +89,10 @@
     }
 
     function updateResultUI(data) {
+        if (webcamSavedBadge) {
+            webcamSavedBadge.textContent = data.saved_for_fusion ? "Saved for fusion" : "Not saved yet";
+            webcamSavedBadge.className = "badge ms-1 " + (data.saved_for_fusion ? "bg-success" : "bg-secondary");
+        }
         if (!data.face_detected) {
             emotionEmoji.textContent = "😐";
             emotionLabel.textContent = "No face detected";
@@ -104,18 +137,13 @@
                 }
                 // Blank the image so the browser stops trying to render
                 // the now-closed MJPEG stream
-                streamImg.src = "";
+                streamImg.removeAttribute("src");
             })
             .catch((err) => console.error("Failed to stop camera:", err));
     }
 
     function restartFeed() {
-        if (streamStatus) {
-            streamStatus.textContent = "Connecting...";
-            streamStatus.className = "badge bg-secondary";
-        }
-        // Cache-bust the stream URL so the browser opens a fresh MJPEG connection
-        streamImg.src = "/webcam/stream?t=" + Date.now();
+        startStream();
 
         if (!pollTimer) {
             pollTimer = setInterval(pollLatestResult, POLL_INTERVAL_MS);
@@ -126,11 +154,27 @@
     // Initialization
     // -------------------------------------------------------------------
     document.addEventListener("DOMContentLoaded", function () {
-        if (typeof createLiveTrendChart === "function") {
-            liveTrendChart = createLiveTrendChart("liveTrendChart");
+        // Start the camera first so a chart problem (e.g. Chart.js CDN
+        // unreachable) can never stop the live feed from starting.
+        startStream();
+        pollTimer = setInterval(pollLatestResult, POLL_INTERVAL_MS);
+
+        try {
+            if (typeof createLiveTrendChart === "function" && typeof Chart !== "undefined") {
+                liveTrendChart = createLiveTrendChart("liveTrendChart");
+            }
+        } catch (err) {
+            console.error("Live trend chart unavailable:", err);
         }
 
-        pollTimer = setInterval(pollLatestResult, POLL_INTERVAL_MS);
+        if (saveWebcamBtn) {
+            saveWebcamBtn.addEventListener("click", function () {
+                fetch("/webcam/save", { method: "POST" })
+                    .then((res) => res.json().then((body) => ({ ok: res.ok, body })))
+                    .then(({ ok, body }) => showWebcamError(ok ? null : body.error))
+                    .catch((err) => showWebcamError("Save failed: " + err));
+            });
+        }
 
         if (stopCameraBtn) {
             stopCameraBtn.addEventListener("click", stopCamera);

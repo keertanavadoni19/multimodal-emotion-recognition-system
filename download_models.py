@@ -75,19 +75,17 @@ def download_ser_model():
     print(f"[DOWNLOAD] Speech Emotion Recognition model: {config.SER_MODEL_NAME}")
     print("           This is ~1.2 GB and may take several minutes on first run.")
 
-    os.environ["HF_HOME"] = config.SER_MODEL_DIR
-    os.environ["TRANSFORMERS_CACHE"] = config.SER_MODEL_DIR
-
-    from transformers import Wav2Vec2Processor, Wav2Vec2ForSequenceClassification
+    from transformers import Wav2Vec2FeatureExtractor
+    from utils.speech_emotion import load_emotion_model
 
     try:
-        Wav2Vec2Processor.from_pretrained(
+        Wav2Vec2FeatureExtractor.from_pretrained(
             config.SER_MODEL_NAME, cache_dir=config.SER_MODEL_DIR
         )
-        Wav2Vec2ForSequenceClassification.from_pretrained(
-            config.SER_MODEL_NAME, cache_dir=config.SER_MODEL_DIR
-        )
-        print("[OK] Speech Emotion Recognition model cached.\n")
+        # load_emotion_model() uses the model's real regression head and
+        # fails loudly if any head weight would be randomly initialised.
+        load_emotion_model(config.SER_MODEL_NAME, cache_dir=config.SER_MODEL_DIR)
+        print("[OK] Speech Emotion Recognition model cached and verified.\n")
     except Exception as e:
         print(f"[ERROR] Failed to download SER model: {e}")
         sys.exit(1)
@@ -96,9 +94,6 @@ def download_ser_model():
 def download_text_sentiment_model():
     """Pre-download the DistilBERT SST-2 sentiment classifier."""
     print(f"[DOWNLOAD] Text Sentiment model: {config.TEXT_SENTIMENT_MODEL_NAME}")
-
-    os.environ["HF_HOME"] = config.TEXT_MODEL_DIR
-    os.environ["TRANSFORMERS_CACHE"] = config.TEXT_MODEL_DIR
 
     from transformers import (
         AutoTokenizer,
@@ -126,13 +121,10 @@ def write_labels_file():
         "text_sentiment_labels": ["NEGATIVE", "POSITIVE"],
         "ser_dimensional_outputs": ["arousal", "dominance", "valence"],
         "ser_to_unified_mapping": {
-            "high_arousal_positive_valence": "happy",
-            "high_arousal_negative_valence": "angry",
-            "low_arousal_negative_valence": "sad",
-            "high_arousal_dominance_low_valence": "fear",
-            "low_arousal_positive_valence": "neutral",
-            "mid_arousal_negative_valence": "disgust",
-            "sudden_high_arousal": "surprise",
+            "method": "softmax over distance to PAD prototypes",
+            "pad_prototypes": config.SER_PAD_PROTOTYPES,
+            "shrink": config.SER_PROTOTYPE_SHRINK,
+            "temperature": config.SER_SOFTMAX_TEMPERATURE,
         },
     }
     with open(config.LABELS_PATH, "w") as f:

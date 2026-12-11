@@ -369,6 +369,23 @@ def _draw_cover_page(c: canvas.Canvas, session_id: str, generated_at: datetime):
     _draw_footer(c, 1, session_id)
 
 
+def _behavior_summary_text(behavior):
+    """Readable behaviour summary; supports aggregated and legacy snapshots."""
+    if not behavior:
+        return None
+    if behavior.get("status") not in (None, "ok"):
+        return None
+    blink = behavior.get("blink_rate_per_min")
+    blink_txt = f"{blink} /min" if blink is not None else "--"
+    if behavior.get("eye_contact_ratio") is not None:
+        return (f"Eye Contact: {round(behavior['eye_contact_ratio'] * 100)}%, "
+                f"Smiling: {round((behavior.get('smile_ratio') or 0) * 100)}%, "
+                f"Blink Rate: {blink_txt}")
+    return (f"Eye Contact: {'Yes' if behavior.get('eye_contact') else 'No'}, "
+            f"Smiling: {'Yes' if behavior.get('is_smiling') else 'No'}, "
+            f"Blink Rate: {blink_txt}")
+
+
 def _draw_analysis_page(c: canvas.Canvas, session_data: dict, session_id: str):
     y = PAGE_HEIGHT - 2.2 * cm
     _draw_section_heading(c, "User Analysis", y)
@@ -387,12 +404,7 @@ def _draw_analysis_page(c: canvas.Canvas, session_data: dict, session_id: str):
         ["Speech Emotion", _safe(voice and voice.get("emotion") and voice["emotion"].capitalize())],
         ["Speech Transcript", _safe(transcription and f'"{transcription}"')],
         ["Text Sentiment", _safe(text and f"{text.get('sentiment')} ({_fmt_pct(text.get('confidence'))})")],
-        ["Behavior Analysis", _safe(
-            behavior and
-            f"Eye Contact: {'Yes' if behavior.get('eye_contact') else 'No'}, "
-            f"Smiling: {'Yes' if behavior.get('is_smiling') else 'No'}, "
-            f"Blink Rate: {behavior.get('blink_rate_per_min', '--')} /min"
-        )],
+        ["Behavior Analysis", _safe(_behavior_summary_text(behavior))],
         ["Overall Emotion", _safe(fusion and fusion.get("final_emotion") and fusion["final_emotion"].capitalize())],
         ["Overall Confidence", _safe(fusion and _fmt_pct(fusion.get("confidence")))],
         ["Dominant Modality", _safe(
@@ -593,7 +605,7 @@ def _build_conclusion_text(session_data):
         support_text = f" {' and '.join(support_clauses).capitalize()} strongly support the prediction."
 
     behavior_text = ""
-    if behavior:
+    if behavior and behavior.get("status") in (None, "ok"):
         eye = "stable attention" if behavior.get("eye_contact") else "reduced eye contact"
         mood_note = "positive engagement" if behavior.get("is_smiling") else "neutral engagement"
         behavior_text = f" Behavioral analysis indicates {eye} and {mood_note}."

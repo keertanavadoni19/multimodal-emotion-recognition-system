@@ -3,15 +3,14 @@ routes/video_routes.py
 ========================
 Upload Video blueprint.
 
-Lets the user upload an .mp4 (or other supported video), processes it
-frame-by-frame (sampled at config.VIDEO_TIMELINE_SAMPLE_RATE fps) using
-the same pretrained FER model as the live webcam module, and returns an
-emotion timeline (per-timestamp emotion + confidence) that the frontend
-renders as a Chart.js line/area chart.
-
-Processing runs in a background thread so the upload request returns
-immediately with a job_id; the frontend polls /video/status/<job_id>
-until processing completes, then fetches /video/timeline/<job_id>.
+Lets the user upload a video, then processes it in a background thread
+(utils/video_processor.py):
+  * facial emotion on frames sampled at config.VIDEO_TIMELINE_SAMPLE_RATE
+    -> emotion timeline (Chart.js) + summary, saved as "face_video";
+  * the AUDIO TRACK is extracted and passed through speech emotion
+    recognition ("voice") and speech-to-text ("transcription").
+Only successful results are saved for fusion; failures are reported per
+stage. The frontend polls /video/status/<job_id>, then /video/timeline/<job_id>.
 """
 
 import os
@@ -20,37 +19,27 @@ import uuid
 import logging
 import threading
 
-import cv2
 from flask import Blueprint, render_template, request, jsonify
 from werkzeug.utils import secure_filename
 
 import config
-from utils.face_emotion import FaceEmotionDetector
+from utils import model_registry
 from utils.session_store import SessionStore
+from utils.speech_to_text import transcribe_audio
+from utils.video_processor import process_video
 
 logger = logging.getLogger(__name__)
 
 video_bp = Blueprint("video", __name__)
 
-# ---------------------------------------------------------------------------
-# In-memory job store: job_id -> {status, progress, timeline, error}
-# ---------------------------------------------------------------------------
 _jobs_lock = threading.Lock()
 _jobs = {}
 
-_detector = None
-_detector_lock = threading.Lock()
-
-store = SessionStore()  # shared, persistent-per-run result store (see utils/session_store.py)
+store = SessionStore()
 
 
 def get_detector():
-    global _detector
-    with _detector_lock:
-        if _detector is None:
-            logger.info("Loading FER model for video processing...")
-            _detector = FaceEmotionDetector()
-    return _detector
+    return model_registry.get_face_detector()
 
 
 def allowed_video_file(filename):
@@ -58,87 +47,46 @@ def allowed_video_file(filename):
     return ext in config.Config.ALLOWED_VIDEO_EXTENSIONS
 
 
+def _set_progress(job_id, fraction):
+    with _jobs_lock:
+        if job_id in _jobs:
+            _jobs[job_id]["progress"] = round(fraction * 100, 1)
+
+
 def process_video_job(job_id, video_path):
-    """
-    Background worker: reads the uploaded video, samples frames at
-    VIDEO_TIMELINE_SAMPLE_RATE, runs FER on each sampled frame, and
-    builds a timeline of {timestamp_sec, emotion, confidence, probabilities}.
-    """
-    detector = get_detector()
-
+    """Background worker: full video pipeline + persisting results."""
     try:
-        cap = cv2.VideoCapture(video_path)
-        if not cap.isOpened():
-            raise RuntimeError(f"Could not open video file: {video_path}")
+        detector = get_detector()
+        result = process_video(
+            video_path,
+            detector,
+            ser_getter=model_registry.get_ser_model,
+            transcribe_fn=transcribe_audio,
+            progress_cb=lambda f: _set_progress(job_id, f),
+        )
+        summary = result["summary"]
+        saved = []
 
-        fps = cap.get(cv2.CAP_PROP_FPS) or 25.0
-        total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
-        duration_sec = total_frames / fps if fps > 0 else 0
+        if result["face"]["dominant_emotion"] is not None:
+            store.set_modality_result("face_video", result["face"])
+            saved.append("face")
 
-        sample_interval_frames = max(1, int(fps / config.VIDEO_TIMELINE_SAMPLE_RATE))
+        voice = result["audio"].get("emotion") or {}
+        if voice.get("emotion"):
+            store.set_modality_result("voice", dict(voice, source="video", updated_at=time.time()))
+            saved.append("voice")
 
-        timeline = []
-        frame_idx = 0
-        emotion_counts = {}
+        transcription = result["audio"].get("transcription") or {}
+        if transcription.get("success") and transcription.get("text"):
+            store.set_modality_result("transcription", transcription["text"])
+            saved.append("transcription")
 
-        while True:
-            success, frame = cap.read()
-            if not success:
-                break
-
-            if frame_idx % sample_interval_frames == 0:
-                result = detector.predict(frame)
-                timestamp_sec = round(frame_idx / fps, 2)
-
-                entry = {
-                    "timestamp_sec": timestamp_sec,
-                    "face_detected": result["face_detected"],
-                    "emotion": result["emotion"] if result["face_detected"] else None,
-                    "confidence": result["confidence"] if result["face_detected"] else 0.0,
-                    "probabilities": result["probabilities"],
-                }
-                timeline.append(entry)
-
-                if result["face_detected"]:
-                    emotion_counts[result["emotion"]] = (
-                        emotion_counts.get(result["emotion"], 0) + 1
-                    )
-
-                with _jobs_lock:
-                    _jobs[job_id]["progress"] = round(
-                        (frame_idx / total_frames) * 100, 1
-                    ) if total_frames > 0 else 0
-
-            frame_idx += 1
-
-        cap.release()
-
-        # Determine dominant emotion across the whole video
-        dominant_emotion = None
-        if emotion_counts:
-            dominant_emotion = max(emotion_counts, key=emotion_counts.get)
-
-        summary = {
-            "duration_sec": round(duration_sec, 2),
-            "total_sampled_frames": len(timeline),
-            "dominant_emotion": dominant_emotion,
-            "emotion_distribution": emotion_counts,
-        }
+        summary["saved_for_fusion"] = saved
 
         with _jobs_lock:
-            _jobs[job_id]["status"] = "completed"
-            _jobs[job_id]["progress"] = 100.0
-            _jobs[job_id]["timeline"] = timeline
-            _jobs[job_id]["summary"] = summary
-
-        # Persist face modality result into the shared session store for fusion
-        store.set_modality_result("face_video", {
-            "dominant_emotion": dominant_emotion,
-            "emotion_distribution": emotion_counts,
-            "timeline": timeline,
-        })
-
-        logger.info("Video job %s completed: %s", job_id, summary)
+            _jobs[job_id].update(status="completed", progress=100.0,
+                                 timeline=result["timeline"], summary=summary)
+        logger.info("Video job %s completed (saved: %s)", job_id, saved)
 
     except Exception as e:
         logger.exception("Video processing job %s failed", job_id)

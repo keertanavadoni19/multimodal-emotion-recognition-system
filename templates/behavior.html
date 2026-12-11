@@ -16,23 +16,44 @@
             </div>
 
             <div class="video-frame">
-                <img id="behaviorStream" src="{{ url_for('behavior.stream') }}"
-                     alt="Behavioral analysis feed"
-                     onerror="handleBehaviorStreamError()"
-                     onload="handleBehaviorStreamLoad()">
+                <img id="behaviorStream" data-src="{{ url_for('behavior.stream') }}"
+                     alt="Behavioral analysis feed">
             </div>
+            <div id="behaviorError" class="alert alert-danger mt-3 {{ '' if mediapipe_error else 'd-none' }}">{{ mediapipe_error or '' }}</div>
 
             <div class="d-flex gap-2 mt-3">
                 <button class="btn btn-outline-danger btn-sm" id="stopBehaviorCameraBtn">
                     <i class="bi bi-stop-circle-fill"></i> Stop Camera
+                </button>
+                <button class="btn btn-outline-light btn-sm" id="restartBehaviorCameraBtn">
+                    <i class="bi bi-arrow-clockwise"></i> Restart Feed
+                </button>
+                <button class="btn btn-outline-warning btn-sm" id="resetBehaviorBtn">
+                    <i class="bi bi-arrow-counterclockwise"></i> Reset Metrics
                 </button>
                 <button class="btn btn-success btn-sm" id="captureSnapshotBtn">
                     <i class="bi bi-camera-fill"></i> Capture Behavior Snapshot
                 </button>
             </div>
             <p class="text-muted small mt-2 mb-0">
-                Capturing a snapshot saves the current metrics for use in Feature Fusion.
+                Metrics are aggregated over the last {{ window_sec }} seconds of video.
+                Capturing a snapshot saves this summary (not a single frame) for Feature Fusion.
+                A snapshot needs enough frames with a visible face.
             </p>
+            <div id="snapshotError" class="alert alert-warning mt-3 d-none"></div>
+        </div>
+
+        <div class="card-panel mt-4">
+            <h5 class="mb-3"><i class="bi bi-clipboard-data-fill me-2"></i>Session Summary</h5>
+            <div id="summaryStatus" class="text-muted small mb-2">Waiting for video...</div>
+            <div class="row g-2 text-center">
+                <div class="col-4"><div class="dim-box"><div class="dim-label">Eye Contact</div><div id="sumEyeContact" class="dim-value">--</div></div></div>
+                <div class="col-4"><div class="dim-box"><div class="dim-label">Smiling</div><div id="sumSmile" class="dim-value">--</div></div></div>
+                <div class="col-4"><div class="dim-box"><div class="dim-label">Face Visible</div><div id="sumFacePresence" class="dim-value">--</div></div></div>
+                <div class="col-4"><div class="dim-box"><div class="dim-label">Head Movement</div><div id="sumHeadMovement" class="dim-value">--</div></div></div>
+                <div class="col-4"><div class="dim-box"><div class="dim-label">Frames</div><div id="sumFrames" class="dim-value">--</div></div></div>
+                <div class="col-4"><div class="dim-box"><div class="dim-label">Duration</div><div id="sumDuration" class="dim-value">--</div></div></div>
+            </div>
         </div>
     </div>
 
@@ -53,19 +74,19 @@
                 <div class="col-4">
                     <div class="dim-box">
                         <div class="dim-label">Yaw</div>
-                        <div id="poseYaw" class="dim-value">0.0°</div>
+                        <div id="poseYaw" class="dim-value">--</div>
                     </div>
                 </div>
                 <div class="col-4">
                     <div class="dim-box">
                         <div class="dim-label">Pitch</div>
-                        <div id="posePitch" class="dim-value">0.0°</div>
+                        <div id="posePitch" class="dim-value">--</div>
                     </div>
                 </div>
                 <div class="col-4">
                     <div class="dim-box">
                         <div class="dim-label">Roll</div>
-                        <div id="poseRoll" class="dim-value">0.0°</div>
+                        <div id="poseRoll" class="dim-value">--</div>
                     </div>
                 </div>
             </div>
@@ -75,11 +96,11 @@
             <h5 class="mb-3"><i class="bi bi-emoji-wink-fill me-2"></i>Blink Rate</h5>
             <div class="d-flex align-items-center justify-content-between">
                 <div>
-                    <div id="blinkRateValue" class="emotion-label">0.0</div>
+                    <div id="blinkRateValue" class="emotion-label">--</div>
                     <div class="text-muted small">blinks / minute</div>
                 </div>
                 <div class="text-end">
-                    <div id="blinkCountValue" class="dim-value">0</div>
+                    <div id="blinkCountValue" class="dim-value">--</div>
                     <div class="text-muted small">total blinks</div>
                 </div>
             </div>

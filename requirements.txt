@@ -20,7 +20,7 @@ accelerate==0.31.0
 # Computer Vision
 # ==============================
 opencv-python==4.10.0.84
-mediapipe==0.10.14
+mediapipe==0.10.21
 
 # ==============================
 # Audio Processing
@@ -29,7 +29,8 @@ librosa==0.10.2.post1
 soundfile==0.12.1
 SpeechRecognition==3.10.4
 pydub==0.25.1
-PyAudio==0.2.14
+# PyAudio is NOT required: audio is recorded in the browser and passed as files.
+# (It only matters for sr.Microphone(), which this project does not use.)
 
 # ==============================
 # Video Processing

@@ -14,7 +14,7 @@ import logging
 
 from flask import Blueprint, render_template, request, jsonify
 
-from utils.text_sentiment import TextSentimentAnalyzer
+from utils import model_registry
 from utils.session_store import SessionStore
 
 logger = logging.getLogger(__name__)
@@ -23,16 +23,9 @@ text_bp = Blueprint("text", __name__)
 
 store = SessionStore()
 
-_text_model = None
-
-
 def get_text_model():
-    global _text_model
-    if _text_model is None:
-        logger.info("Loading Text Sentiment model (DistilBERT SST-2)...")
-        _text_model = TextSentimentAnalyzer()
-        logger.info("Text Sentiment model loaded.")
-    return _text_model
+    """Shared, lazily-loaded DistilBERT SST-2 analyzer (also used by SHAP/LIME)."""
+    return model_registry.get_text_model()
 
 
 @text_bp.route("/")

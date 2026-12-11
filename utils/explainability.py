@@ -74,15 +74,10 @@ logger = logging.getLogger(__name__)
 # ---------------------------------------------------------------------------
 # Lazily-instantiated singletons (loading these repeatedly would be slow)
 # ---------------------------------------------------------------------------
-_text_model = None
-
-
 def _get_text_model():
-    global _text_model
-    if _text_model is None:
-        logger.info("Loading TextSentimentAnalyzer for explainability...")
-        _text_model = TextSentimentAnalyzer()
-    return _text_model
+    """Reuse the same DistilBERT instance as the Text Sentiment page."""
+    from utils import model_registry
+    return model_registry.get_text_model()
 
 
 def _fig_to_base64(fig, dpi=120):

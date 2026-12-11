@@ -24,6 +24,7 @@ import logging
 
 from flask import Blueprint, render_template, jsonify
 
+from utils.fusion_engine import select_face_result
 from utils.session_store import SessionStore
 
 logger = logging.getLogger(__name__)
@@ -35,7 +36,10 @@ store = SessionStore()
 
 def build_full_results():
     """Gather every modality result currently in the session store."""
-    face_video = store.get_modality_result("face_video")
+    # "face_video" keeps its historical name for the frontend/report; it now
+    # holds the most recent facial result from EITHER the live webcam or an
+    # uploaded video (see "source").
+    face_video, _ = select_face_result(store)
     voice = store.get_modality_result("voice")
     transcription = store.get_modality_result("transcription")
     text = store.get_modality_result("text")
@@ -52,6 +56,8 @@ def build_full_results():
         "text": text,
         "behavior": behavior,
         "fusion": fusion,
+        "timestamps": {k: store.get_timestamp(k) for k in
+                       ("face_webcam", "face_video", "voice", "transcription", "text", "behavior", "fusion")},
     }
 
 

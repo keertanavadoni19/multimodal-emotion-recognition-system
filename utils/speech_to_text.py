@@ -25,9 +25,8 @@ logger = logging.getLogger(__name__)
 
 _recognizer = sr.Recognizer()
 
-# Tune these if your demo room is noisy or your mic is quiet
-_recognizer.energy_threshold = 300
-_recognizer.dynamic_energy_threshold = True
+# NOTE: energy thresholds only affect Recognizer.listen() (live microphone).
+# Files are read in full with Recognizer.record(), so they are not needed.
 
 
 def transcribe_audio(wav_path: str) -> dict:
@@ -45,9 +44,13 @@ def transcribe_audio(wav_path: str) -> dict:
     """
     try:
         with sr.AudioFile(wav_path) as source:
-            # Adjust for ambient noise using the first 0.5s of the clip
-            _recognizer.adjust_for_ambient_noise(source, duration=0.5)
+            # BUG FIX: adjust_for_ambient_noise(source, duration=0.5) used to
+            # be called here. On an AudioFile it CONSUMES the first 0.5 s of
+            # the recording, so the first word(s) were never transcribed.
+            # The whole file is now recorded from the very first sample.
             audio_data = _recognizer.record(source)
+        if not audio_data.frame_data:
+            return {"text": "", "success": False, "error": "Audio file is empty."}
     except Exception as e:
         logger.exception("Failed to load audio file for transcription")
         return {"text": "", "success": False, "error": f"Audio loading failed: {e}"}

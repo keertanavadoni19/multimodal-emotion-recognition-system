@@ -34,16 +34,13 @@ class TextSentimentAnalyzer:
     mapped unified emotion.
     """
 
-    def __init__(self):
-        cache_dir = config.TEXT_MODEL_DIR
+    def __init__(self, model_name=None, cache_dir=None):
+        model_name = model_name or config.TEXT_SENTIMENT_MODEL_NAME
+        cache_dir = cache_dir if cache_dir is not None else config.TEXT_MODEL_DIR
 
-        logger.info("Loading DistilBERT tokenizer + model: %s", config.TEXT_SENTIMENT_MODEL_NAME)
-        self.tokenizer = AutoTokenizer.from_pretrained(
-            config.TEXT_SENTIMENT_MODEL_NAME, cache_dir=cache_dir
-        )
-        self.model = AutoModelForSequenceClassification.from_pretrained(
-            config.TEXT_SENTIMENT_MODEL_NAME, cache_dir=cache_dir
-        )
+        logger.info("Loading DistilBERT tokenizer + model: %s", model_name)
+        self.tokenizer = AutoTokenizer.from_pretrained(model_name, cache_dir=cache_dir)
+        self.model = AutoModelForSequenceClassification.from_pretrained(model_name, cache_dir=cache_dir)
         self.model.eval()
 
         self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -102,7 +99,7 @@ class TextSentimentAnalyzer:
             probs = torch.softmax(logits, dim=-1).cpu().numpy()
 
         probabilities = {
-            self.id2label[i]: float(round(p, 4)) for i, p in enumerate(probs)
+            self.id2label[i]: round(float(p), 4) for i, p in enumerate(probs)
         }
 
         top_label = max(probabilities, key=probabilities.get)

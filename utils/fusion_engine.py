@@ -22,8 +22,7 @@ Used by:
 """
 
 import logging
-
-import numpy as np
+import time
 
 import config
 
@@ -50,6 +49,14 @@ class FusionEngine:
         if not face_result:
             return None
 
+        # Preferred: mean per-frame FER probabilities (keeps the model's
+        # uncertainty instead of a hard per-frame vote).
+        mean_probs = face_result.get("mean_probabilities") or {}
+        if mean_probs and sum(mean_probs.values()) > 0:
+            total = sum(float(mean_probs.get(e, 0.0)) for e in self.unified_emotions)
+            if total > 0:
+                return {e: float(mean_probs.get(e, 0.0)) / total for e in self.unified_emotions}
+
         dist_counts = face_result.get("emotion_distribution") or {}
         if not dist_counts:
             return None
@@ -68,12 +75,16 @@ class FusionEngine:
     # -------------------------------------------------------------------
     def _voice_to_distribution(self, voice_result):
         """Extract the SER module's probability distribution directly (already unified-taxonomy)."""
-        if not voice_result:
+        if not voice_result or not voice_result.get("emotion"):
             return None
         probs = voice_result.get("probabilities")
         if not probs:
             return None
-        return {e: float(probs.get(e, 0.0)) for e in self.unified_emotions}
+        dist = {e: float(probs.get(e, 0.0)) for e in self.unified_emotions}
+        total = sum(dist.values())
+        if total <= 0:
+            return None
+        return {e: v / total for e, v in dist.items()}
 
     # -------------------------------------------------------------------
     def _text_to_distribution(self, text_result):
@@ -141,12 +152,33 @@ class FusionEngine:
         """
         if not behavior_result:
             return None
+        # Snapshots without enough face data carry no behavioural signal.
+        status = behavior_result.get("status")
+        if status is not None and status != "ok":
+            return None
+        if status is None and not behavior_result.get("face_detected"):
+            return None
 
-        is_smiling = behavior_result.get("is_smiling", False)
-        eye_contact = behavior_result.get("eye_contact", False)
-        blink_rate = behavior_result.get("blink_rate_per_min", 15.0)
+        smile_ratio = behavior_result.get("smile_ratio")
+        eye_ratio = behavior_result.get("eye_contact_ratio")
+        blink_rate = behavior_result.get("blink_rate_per_min")
 
         probs = {e: 0.05 for e in self.unified_emotions}  # small uniform floor
+
+        if smile_ratio is not None and eye_ratio is not None:
+            # Aggregated session summary: scale the lean by how often the
+            # behaviour was actually observed instead of a single yes/no.
+            probs["happy"] += 0.6 * smile_ratio
+            probs["neutral"] += 0.3 * eye_ratio + 0.2 * (1.0 - smile_ratio)
+            if blink_rate is not None and blink_rate > 25 and eye_ratio < 0.5:
+                probs["fear"] += 0.15
+                probs["sad"] += 0.05
+            total = sum(probs.values())
+            return {k: v / total for k, v in probs.items()}
+
+        is_smiling = bool(behavior_result.get("is_smiling", False))
+        eye_contact = bool(behavior_result.get("eye_contact", False))
+        blink_rate = blink_rate if blink_rate is not None else 15.0
 
         if is_smiling and eye_contact:
             probs["happy"] += 0.6
@@ -167,8 +199,14 @@ class FusionEngine:
         return probs
 
     # -------------------------------------------------------------------
-    def fuse(self, face_result=None, voice_result=None, text_result=None, behavior_result=None):
+    def fuse(self, face_result=None, voice_result=None, text_result=None, behavior_result=None,
+             timestamps=None, max_age_sec=None, now=None):
         """
+        timestamps: optional {modality: unix_time} of when each result was
+            produced. With max_age_sec > 0, older results are treated as
+            stale and excluded (default config.FUSION_MAX_RESULT_AGE_SEC;
+            0 disables expiry).
+
         Combine all available modality distributions using re-normalized
         weighted late fusion.
 
@@ -188,12 +226,38 @@ class FusionEngine:
                 "weights_applied": {modality: normalized_weight, ...}
             }
         """
-        distributions = {
-            "face": self._face_to_distribution(face_result),
-            "voice": self._voice_to_distribution(voice_result),
-            "text": self._text_to_distribution(text_result),
-            "behavior": self._behavior_to_distribution(behavior_result),
-        }
+        raw = {"face": face_result, "voice": voice_result, "text": text_result,
+               "behavior": behavior_result}
+        converters = {"face": self._face_to_distribution, "voice": self._voice_to_distribution,
+                      "text": self._text_to_distribution, "behavior": self._behavior_to_distribution}
+        timestamps = timestamps or {}
+        max_age_sec = config.FUSION_MAX_RESULT_AGE_SEC if max_age_sec is None else max_age_sec
+        now = time.time() if now is None else now
+
+        distributions = {}
+        modality_status = {}
+        for m, result in raw.items():
+            ts = timestamps.get(m)
+            entry = {"timestamp": ts, "age_sec": round(now - ts, 1) if ts else None}
+            if result is None:
+                entry.update(status="missing", reason="No result available")
+                dist = None
+            else:
+                try:
+                    dist = converters[m](result)
+                except Exception as e:  # malformed stored result
+                    logger.warning("Could not convert %s result: %s", m, e)
+                    dist = None
+                if dist is None:
+                    entry.update(status="invalid",
+                                 reason="Result present but unusable (failed analysis or no face/speech detected)")
+                elif max_age_sec and ts and (now - ts) > max_age_sec:
+                    entry.update(status="stale", reason=f"Older than {max_age_sec}s")
+                    dist = None
+                else:
+                    entry.update(status="used", reason=None)
+            distributions[m] = dist
+            modality_status[m] = entry
 
         available = {k: v for k, v in distributions.items() if v is not None}
 
@@ -243,5 +307,45 @@ class FusionEngine:
                 "behavior": distributions["behavior"],
             },
             "modalities_used": list(available.keys()),
+            "modalities_missing": [m for m, st in modality_status.items() if st["status"] != "used"],
+            "modality_status": modality_status,
             "weights_applied": {k: round(v, 4) for k, v in normalized_weights.items()},
+            "timestamp": now,
         }
+
+
+def select_face_result(store):
+    """
+    Return (face_result, timestamp) using the most recent of the live
+    webcam ("face_webcam") and uploaded video ("face_video") results.
+    """
+    candidates = []
+    for key in ("face_webcam", "face_video"):
+        value = store.get_modality_result(key)
+        if value and value.get("dominant_emotion"):
+            candidates.append((store.get_timestamp(key) or 0.0, key, value))
+    if not candidates:
+        return None, None
+    ts, _, value = max(candidates, key=lambda c: c[0])
+    return value, ts
+
+
+def collect_session_modalities(store):
+    """
+    Gather the fusion inputs + timestamps from a SessionStore-like object
+    (must provide get_modality_result / get_timestamp).
+    """
+    face, face_ts = select_face_result(store)
+    results = {
+        "face": face,
+        "voice": store.get_modality_result("voice"),
+        "text": store.get_modality_result("text"),
+        "behavior": store.get_modality_result("behavior"),
+    }
+    timestamps = {
+        "face": face_ts,
+        "voice": store.get_timestamp("voice"),
+        "text": store.get_timestamp("text"),
+        "behavior": store.get_timestamp("behavior"),
+    }
+    return results, timestamps

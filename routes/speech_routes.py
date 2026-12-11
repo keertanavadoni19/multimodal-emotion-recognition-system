@@ -21,15 +21,16 @@ extension validation was dead code.
 """
 
 import os
+import time
 import uuid
 import logging
 
 from flask import Blueprint, render_template, request, jsonify
 from werkzeug.utils import secure_filename
-from pydub import AudioSegment
 
 import config
-from utils.speech_emotion import SpeechEmotionRecognizer
+from utils import model_registry
+from utils.audio_utils import convert_to_wav as _ffmpeg_convert_to_wav
 from utils.speech_to_text import transcribe_audio
 from utils.session_store import SessionStore
 
@@ -39,17 +40,9 @@ speech_bp = Blueprint("speech", __name__)
 
 store = SessionStore()
 
-_ser_model = None
-
-
 def get_ser_model():
-    """Lazily instantiate the Speech Emotion Recognizer (loads Wav2Vec2 once)."""
-    global _ser_model
-    if _ser_model is None:
-        logger.info("Loading Speech Emotion Recognition model (Wav2Vec2)...")
-        _ser_model = SpeechEmotionRecognizer()
-        logger.info("SER model loaded.")
-    return _ser_model
+    """Shared, lazily-loaded Speech Emotion Recognizer (Wav2Vec2)."""
+    return model_registry.get_ser_model()
 
 
 def allowed_audio_file(filename):
@@ -62,13 +55,11 @@ def convert_to_wav(input_path):
     """
     Convert any supported input audio (webm/ogg/mp3/m4a) to a clean
     16kHz mono WAV file, which both librosa and SpeechRecognition expect.
-    Uses pydub, which relies on ffmpeg under the hood.
+    (Previously pydub, which needed ffmpeg on PATH.)
     """
-    wav_path = os.path.splitext(input_path)[0] + "_converted.wav"
-    audio = AudioSegment.from_file(input_path)
-    audio = audio.set_frame_rate(16000).set_channels(1).set_sample_width(2)
-    audio.export(wav_path, format="wav")
-    return wav_path
+    # Uses ffmpeg from PATH or the binary bundled with imageio-ffmpeg, so it
+    # also works on Windows machines without a separate ffmpeg install.
+    return _ffmpeg_convert_to_wav(input_path)
 
 
 @speech_bp.route("/")
@@ -139,14 +130,22 @@ def analyze_audio():
         "transcription": transcription_result,
     }
 
-    # Persist into shared session store for fusion + explainability
-    store.set_modality_result("voice", {
-        "emotion": emotion_result.get("emotion"),
-        "confidence": emotion_result.get("confidence"),
-        "probabilities": emotion_result.get("probabilities"),
-        "raw_dimensions": emotion_result.get("raw_dimensions"),
-    })
-    store.set_modality_result("transcription", transcription_result.get("text", ""))
+    # Persist into the shared session store for fusion + explainability -
+    # ONLY successful results, so a failed run never replaces good data or
+    # shows up in fusion as an "available" but empty modality.
+    if emotion_result.get("emotion"):
+        store.set_modality_result("voice", {
+            "emotion": emotion_result.get("emotion"),
+            "confidence": emotion_result.get("confidence"),
+            "probabilities": emotion_result.get("probabilities"),
+            "probability_source": emotion_result.get("probability_source"),
+            "raw_dimensions": emotion_result.get("raw_dimensions"),
+            "duration_sec": emotion_result.get("duration_sec"),
+            "source": "microphone",
+            "updated_at": time.time(),
+        })
+    if transcription_result.get("success") and transcription_result.get("text"):
+        store.set_modality_result("transcription", transcription_result["text"])
 
     return jsonify(response)
 

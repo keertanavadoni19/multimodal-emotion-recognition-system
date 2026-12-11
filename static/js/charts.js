@@ -365,7 +365,8 @@ window.renderResultsPage = function (data) {
     if (data.face_video) {
         document.getElementById("rFaceEmpty").classList.add("d-none");
         document.getElementById("rFaceContent").classList.remove("d-none");
-        document.getElementById("rFaceDominant").textContent = capitalize(data.face_video.dominant_emotion) || "--";
+        const faceSource = data.face_video.source ? ` (${data.face_video.source})` : "";
+        document.getElementById("rFaceDominant").textContent = (capitalize(data.face_video.dominant_emotion) || "--") + faceSource;
         if (data.face_video.emotion_distribution) {
             renderDoughnutChart("rFaceDistChart", data.face_video.emotion_distribution);
         }
@@ -397,8 +398,12 @@ window.renderResultsPage = function (data) {
     if (data.behavior) {
         document.getElementById("rBehaviorEmpty").classList.add("d-none");
         document.getElementById("rBehaviorContent").classList.remove("d-none");
-        document.getElementById("rBehaviorEyeContact").textContent = data.behavior.eye_contact ? "Yes" : "No";
-        document.getElementById("rBehaviorSmile").textContent = data.behavior.is_smiling ? "Yes" : "No";
-        document.getElementById("rBehaviorBlink").textContent = data.behavior.blink_rate_per_min ?? "--";
+        const b = data.behavior;
+        const pct = (v) => Math.round(v * 100) + "%";
+        document.getElementById("rBehaviorEyeContact").textContent =
+            typeof b.eye_contact_ratio === "number" ? pct(b.eye_contact_ratio) : (b.eye_contact ? "Yes" : "No");
+        document.getElementById("rBehaviorSmile").textContent =
+            typeof b.smile_ratio === "number" ? pct(b.smile_ratio) : (b.is_smiling ? "Yes" : "No");
+        document.getElementById("rBehaviorBlink").textContent = b.blink_rate_per_min ?? "--";
     }
 };// charts placeholder

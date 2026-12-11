@@ -15,6 +15,7 @@ import logging
 
 from flask import Blueprint, jsonify, send_file
 
+from utils.fusion_engine import select_face_result
 from utils.session_store import SessionStore
 from utils.report_generator import generate_report
 
@@ -39,7 +40,7 @@ def download_report():
     start_time = time.time()
 
     session_data = {
-        "face_video": store.get_modality_result("face_video"),
+        "face_video": select_face_result(store)[0],  # newest of webcam / uploaded video
         "voice": store.get_modality_result("voice"),
         "transcription": store.get_modality_result("transcription"),
         "text": store.get_modality_result("text"),
@@ -67,9 +68,11 @@ def download_report():
     # "Image Not Available" inside the PDF instead of failing.
     face_crop = None
     try:
-        from routes.webcam_routes import get_detector
-        detector = get_detector()
-        face_crop = detector.last_face_crop
+        from utils import model_registry
+        # Only use the crop if the FER model is already loaded (i.e. the
+        # webcam was used) - never load a model just to make a report.
+        if model_registry.is_loaded("face"):
+            face_crop = model_registry.get_face_detector().last_face_crop
     except Exception as e:
         logger.warning("Could not retrieve last face crop for report screenshot: %s", e)
         face_crop = None

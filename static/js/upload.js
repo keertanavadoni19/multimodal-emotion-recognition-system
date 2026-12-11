@@ -184,18 +184,48 @@
     // Render timeline, distribution chart, and summary card
     // -------------------------------------------------------------------
     function renderVideoResults(timeline, summary) {
-
-
-        timelineChartRef = renderTimelineChart("timelineChart", timeline, timelineChartRef);
-
-        if (summary.emotion_distribution && Object.keys(summary.emotion_distribution).length > 0) {
-            distributionChartRef = renderDoughnutChart("distributionChart", summary.emotion_distribution, distributionChartRef);
-        }
-
         summaryDuration.textContent = `${summary.duration_sec}s`;
         summaryDominant.textContent = summary.dominant_emotion ? capitalize(summary.dominant_emotion) : "No face detected";
         summaryFrames.textContent = summary.total_sampled_frames;
         summaryCard.classList.remove("d-none");
+        renderAudioResults(summary);
+
+        // Charts last, so a charting problem never hides the results above.
+        try {
+            timelineChartRef = renderTimelineChart("timelineChart", timeline, timelineChartRef);
+            if (summary.emotion_distribution && Object.keys(summary.emotion_distribution).length > 0) {
+                distributionChartRef = renderDoughnutChart("distributionChart", summary.emotion_distribution, distributionChartRef);
+            }
+        } catch (err) {
+            console.error("Chart rendering failed:", err);
+        }
+    }
+
+    function renderAudioResults(summary) {
+        const card = document.getElementById("audioCard");
+        if (!card) return;
+        const notice = document.getElementById("audioNotice");
+        const notes = [];
+
+        document.getElementById("audioEmotion").textContent =
+            summary.voice_emotion ? capitalize(summary.voice_emotion) + " " + emotionToEmoji(summary.voice_emotion) : "--";
+        document.getElementById("audioConfidence").textContent =
+            typeof summary.voice_confidence === "number" ? Math.round(summary.voice_confidence * 100) + "%" : "--";
+        document.getElementById("audioTranscription").textContent =
+            summary.transcription ? `"${summary.transcription}"` : "--";
+
+        if (summary.audio_status === "no_audio") notes.push("This video has no audio track.");
+        else if (summary.audio_status === "error") notes.push(summary.audio_error || "Audio extraction failed.");
+        if (summary.voice_error) notes.push("Speech emotion: " + summary.voice_error);
+        if (summary.transcription_error) notes.push("Transcription: " + summary.transcription_error);
+
+        notice.textContent = notes.join(" ");
+        notice.classList.toggle("d-none", notes.length === 0);
+
+        const saved = summary.saved_for_fusion || [];
+        document.getElementById("savedForFusion").textContent =
+            saved.length ? "Saved for Feature Fusion: " + saved.join(", ") : "Nothing from this video could be saved for fusion.";
+        card.classList.remove("d-none");
     }
 
     // -------------------------------------------------------------------
@@ -213,7 +243,7 @@
         progressBar.style.width = p + "%";
         progressPercent.textContent = p + "%";
         if (status === "processing") {
-            progressLabel.textContent = "Processing frames...";
+            progressLabel.textContent = p < 80 ? "Processing frames..." : "Analyzing audio track...";
         }
     }
 

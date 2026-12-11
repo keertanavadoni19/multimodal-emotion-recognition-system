@@ -62,23 +62,51 @@
                 </div>
             </div>
         </div>
+
+        <!-- Audio track results (populated after processing) -->
+        <div id="audioCard" class="card-panel mt-4 d-none">
+            <h5 class="mb-3"><i class="bi bi-soundwave me-2"></i>Audio Track</h5>
+            <div class="summary-grid">
+                <div>
+                    <div class="summary-label">Speech Emotion</div>
+                    <div id="audioEmotion" class="summary-value">--</div>
+                </div>
+                <div>
+                    <div class="summary-label">Confidence</div>
+                    <div id="audioConfidence" class="summary-value">--</div>
+                </div>
+            </div>
+            <div class="summary-label mt-3">Transcription</div>
+            <p id="audioTranscription" class="mb-1">--</p>
+            <div id="audioNotice" class="alert alert-warning mt-2 mb-0 d-none"></div>
+            <p id="savedForFusion" class="text-info small mt-2 mb-0"></p>
+        </div>
     </div>
 
     <!-- ===================== TIMELINE + DISTRIBUTION ===================== -->
- <h5 class="mb-3">
-    <i class="bi bi-graph-up me-2"></i>Emotion Timeline
-</h5>
+    <div class="col-lg-7">
+        <div class="card-panel mb-4">
+            <h5 class="mb-3"><i class="bi bi-graph-up me-2"></i>Emotion Timeline</h5>
+            <div class="chart-container">
+                <canvas id="timelineChart"></canvas>
+            </div>
+            <p id="timelineEmptyState" class="text-muted text-center mt-3">
+                Upload and analyze a video to see the emotion timeline here.
+            </p>
+        </div>
 
-<div class="chart-container">
-    <canvas id="timelineChart"></canvas>
+        <div class="card-panel">
+            <h5 class="mb-3"><i class="bi bi-pie-chart-fill me-2"></i>Emotion Distribution</h5>
+            <div class="chart-container">
+                <canvas id="distributionChart"></canvas>
+            </div>
+        </div>
+    </div>
 </div>
 
-<p id="timelineEmptyState" class="text-muted text-center mt-3">
-    Upload and analyze a video to see the emotion timeline here.
-</p>  <h5 class="mb-3">
-    <i class="bi bi-pie-chart-fill me-2"></i>Emotion Distribution
-</h5>
+{% endblock %}
 
-<div class="chart-container">
-    <canvas id="distributionChart"></canvas>
-</div>
+{% block extra_scripts %}
+<script src="{{ url_for('static', filename='js/charts.js') }}"></script>
+<script src="{{ url_for('static', filename='js/upload.js') }}"></script>
+{% endblock %}

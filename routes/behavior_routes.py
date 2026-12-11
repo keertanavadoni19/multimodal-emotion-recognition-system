@@ -3,28 +3,31 @@ routes/behavior_routes.py
 ===========================
 Behavioral Analysis blueprint.
 
-Streams webcam video (separate from the FER webcam stream, so the two
-can run independently) and runs MediaPipe Face Mesh to compute:
+Streams the shared server webcam (utils/camera.py) through MediaPipe Face
+Mesh (utils/behavior_analysis.py) and accumulates per-frame metrics in a
+BehaviorSession:
 
-  - Eye Contact (based on gaze/head yaw relative to camera)
-  - Head Pose (yaw / pitch estimation via solvePnP)
-  - Blink Rate (Eye Aspect Ratio over time)
-  - Smile Detection (mouth width/height ratio)
+  - eye contact % (head facing the camera + centred irises)
+  - head pose (mean / variability / movement)
+  - blink count and blinks per minute of face-visible time
+  - smile % (roll-invariant mouth geometry)
+  - face presence %
 
-Results are streamed as an annotated MJPEG feed (like webcam_routes.py)
-plus a JSON polling endpoint with the current behavioral metrics and a
-running blink-rate-per-minute counter.
+/behavior/latest returns the current frame metrics plus the running
+summary; /behavior/save stores the summary (not a single instant) for
+Feature Fusion, Results and the PDF report. If too few frames contained a
+face, nothing misleading is saved - the client gets a clear message.
 """
 
 import logging
 import threading
 import time
 
-import cv2
 from flask import Blueprint, render_template, Response, jsonify
 
 import config
-from utils.behavior_analysis import BehaviorAnalyzer
+from utils import camera as cam
+from utils.behavior_analysis import BehaviorAnalyzer, BehaviorSession, public_frame_result, MEDIAPIPE_ERROR
 from utils.session_store import SessionStore
 
 logger = logging.getLogger(__name__)
@@ -34,141 +37,131 @@ behavior_bp = Blueprint("behavior", __name__)
 store = SessionStore()
 
 _state_lock = threading.Lock()
-_latest_result = {
-    "eye_contact": False,
-    "head_pose": {"yaw": 0.0, "pitch": 0.0, "roll": 0.0},
-    "blink_count": 0,
-    "blink_rate_per_min": 0.0,
-    "is_smiling": False,
-    "face_detected": False,
-    "timestamp": None,
-}
-
-_camera = None
-_camera_lock = threading.Lock()
+_latest_frame = None
 _analyzer = None
-_session_start_time = None
+_analyzer_lock = threading.Lock()
+_session = BehaviorSession()
+MAX_CONSECUTIVE_READ_FAILURES = 50
 
 
 def get_analyzer():
     global _analyzer
-    if _analyzer is None:
-        logger.info("Loading MediaPipe Face Mesh for behavioral analysis...")
-        _analyzer = BehaviorAnalyzer()
+    with _analyzer_lock:
+        if _analyzer is None:
+            logger.info("Loading MediaPipe Face Mesh for behavioral analysis...")
+            _analyzer = BehaviorAnalyzer()
     return _analyzer
 
 
 def get_camera():
-    global _camera
-    with _camera_lock:
-        if _camera is None or not _camera.isOpened():
-            _camera = cv2.VideoCapture(0, cv2.CAP_DSHOW)
-            _camera.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
-            _camera.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
-    return _camera
+    return cam.open_camera()
 
 
 def release_camera():
-    global _camera
-    with _camera_lock:
-        if _camera is not None:
-            _camera.release()
-            _camera = None
+    cam.release_camera()
+
+
+def record_frame_result(result):
+    """Store one analyze() result (separated from the generator for tests)."""
+    global _latest_frame
+    with _state_lock:
+        _session.add(result)
+        _latest_frame = public_frame_result(result)
+
+
+def current_summary():
+    with _state_lock:
+        summary = _session.summary()
+        latest = dict(_latest_frame) if _latest_frame else None
+    return summary, latest
+
+
+def reset_session_state():
+    global _latest_frame
+    with _state_lock:
+        _session.reset()
+        _latest_frame = None
+    with _analyzer_lock:
+        if _analyzer is not None:
+            _analyzer.reset()
 
 
 def generate_frames():
-    """Yield annotated MJPEG frames with behavioral overlays (face mesh dots,
-    head pose axis, eye contact indicator, smile status)."""
-    global _session_start_time
-
+    """Yield annotated MJPEG frames with behavioural overlays."""
     analyzer = get_analyzer()
-    camera = get_camera()
-
-    if _session_start_time is None:
-        _session_start_time = time.time()
-        analyzer.reset_blink_counter()
-
+    failures = 0
     while True:
-        if camera is None or not camera.isOpened():
-            camera = get_camera()
-            time.sleep(0.5)
+        success, frame = cam.read_frame()
+        if not success or frame is None:
+            failures += 1
+            if failures >= MAX_CONSECUTIVE_READ_FAILURES:
+                logger.warning("Behavior stream: camera stopped delivering frames.")
+                return
+            time.sleep(0.05)
             continue
-
-        success, frame = camera.read()
-        if not success:
-            time.sleep(0.1)
-            continue
-
+        failures = 0
         result = analyzer.analyze(frame)
-        annotated_frame = analyzer.draw_annotations(frame, result)
-
-        elapsed_minutes = max((time.time() - _session_start_time) / 60.0, 1e-6)
-        blink_rate = round(analyzer.total_blinks / elapsed_minutes, 1)
-
-        with _state_lock:
-            _latest_result.update({
-                "eye_contact": result["eye_contact"],
-                "head_pose": result["head_pose"],
-                "blink_count": analyzer.total_blinks,
-                "blink_rate_per_min": blink_rate,
-                "is_smiling": result["is_smiling"],
-                "face_detected": result["face_detected"],
-                "timestamp": time.time(),
-            })
-
-        ret, buffer = cv2.imencode(
-            ".jpg", annotated_frame, [int(cv2.IMWRITE_JPEG_QUALITY), config.JPEG_QUALITY]
-        )
-        if not ret:
-            continue
-
-        frame_bytes = buffer.tobytes()
-        yield (
-            b"--frame\r\n"
-            b"Content-Type: image/jpeg\r\n\r\n" + frame_bytes + b"\r\n"
-        )
+        record_frame_result(result)
+        jpeg = cam.encode_jpeg(analyzer.draw_annotations(frame, result))
+        if jpeg:
+            yield cam.mjpeg_part(jpeg)
 
 
 @behavior_bp.route("/")
 def behavior_page():
     """Render the Behavioral Analysis page."""
-    return render_template("behavior.html", active_page="behavior")
+    return render_template("behavior.html", active_page="behavior",
+                           mediapipe_error=MEDIAPIPE_ERROR,
+                           window_sec=config.BEHAVIOR_SUMMARY_WINDOW_SEC)
 
 
 @behavior_bp.route("/stream")
 def stream():
     """MJPEG stream endpoint with behavioral overlays."""
-    return Response(
-        generate_frames(),
-        mimetype="multipart/x-mixed-replace; boundary=frame",
-    )
+    try:
+        get_analyzer()
+    except Exception as e:
+        logger.exception("Behavior analyzer unavailable")
+        return jsonify({"error": str(e)}), 503
+    if get_camera() is None:
+        return jsonify({"error": cam.camera_status()["error"] or "Webcam unavailable"}), 503
+    return Response(generate_frames(), mimetype="multipart/x-mixed-replace; boundary=frame")
 
 
 @behavior_bp.route("/latest")
 def latest():
-    """JSON polling endpoint for current behavioral metrics."""
-    with _state_lock:
-        return jsonify(dict(_latest_result))
+    """Current frame metrics + running session summary."""
+    summary, frame = current_summary()
+    return jsonify({
+        "frame": frame,
+        "summary": summary,
+        "camera": cam.camera_status(),
+        "mediapipe_error": MEDIAPIPE_ERROR,
+        "window_sec": config.BEHAVIOR_SUMMARY_WINDOW_SEC,
+    })
 
 
 @behavior_bp.route("/save", methods=["POST"])
 def save_snapshot():
     """
-    Persist the current behavioral snapshot into the shared SessionStore
-    so it can be used later by Feature Fusion + Explainability.
-    Called by the frontend when the user clicks "Capture Behavior Snapshot".
+    Persist the aggregated behaviour summary for Feature Fusion, Results
+    and the report. Refuses (HTTP 400) when there is not enough face data.
     """
-    with _state_lock:
-        snapshot = dict(_latest_result)
+    summary, _ = current_summary()
+    if summary["status"] != "ok":
+        return jsonify({"error": summary["message"], "snapshot": summary}), 400
+    store.set_modality_result("behavior", summary)
+    return jsonify({"status": "saved", "snapshot": summary})
 
-    store.set_modality_result("behavior", snapshot)
-    return jsonify({"status": "saved", "snapshot": snapshot})
+
+@behavior_bp.route("/reset", methods=["POST"])
+def reset():
+    reset_session_state()
+    return jsonify({"status": "behavior session reset"})
 
 
 @behavior_bp.route("/stop", methods=["POST"])
 def stop():
-    """Release the webcam device and reset the session timer."""
-    global _session_start_time
+    """Release the webcam device. Collected metrics are kept until reset."""
     release_camera()
-    _session_start_time = None
     return jsonify({"status": "camera released"})
