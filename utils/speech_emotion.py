@@ -90,17 +90,92 @@ class EmotionModel(Wav2Vec2PreTrainedModel):
         return hidden_states, logits
 
 
+_WEIGHT_NORM_KEYS = {
+    # old torch.nn.utils.weight_norm name -> new parametrizations name
+    "weight_g": "parametrizations.weight.original0",
+    "weight_v": "parametrizations.weight.original1",
+}
+
+
+def _load_checkpoint_tensors(name_or_path, cache_dir, keys):
+    """Read selected tensors from the checkpoint file (local dir or HF cache)."""
+    import os
+    from transformers.utils import cached_file
+
+    for filename in ("model.safetensors", "pytorch_model.bin"):
+        if os.path.isdir(name_or_path):
+            path = os.path.join(name_or_path, filename)
+            path = path if os.path.exists(path) else None
+        else:
+            path = cached_file(name_or_path, filename, cache_dir=cache_dir,
+                               _raise_exceptions_for_missing_entries=False)
+        if not path:
+            continue
+        if filename.endswith(".safetensors"):
+            from safetensors import safe_open
+            with safe_open(path, framework="pt") as f:
+                available = set(f.keys())
+                return {k: f.get_tensor(k) for k in keys if k in available}
+        state = torch.load(path, map_location="cpu")
+        return {k: state[k] for k in keys if k in state}
+    return {}
+
+
+def _restore_weight_norm(model, name_or_path, cache_dir, missing, unexpected):
+    """
+    The audeering checkpoint stores the positional-convolution weight norm
+    under the OLD names ``weight_g`` / ``weight_v``. With PyTorch >= 2.1,
+    transformers 4.42 builds the layer with the NEW parametrization
+    (``parametrizations.weight.original0/1``) and therefore REPORTS those
+    parameters as "missing" (and prints a "newly initialized" warning), even
+    though PyTorch's weight-norm compatibility hook loads the old tensors.
+
+    That false report made the strict completeness check in
+    load_emotion_model() reject a correctly loaded model, so the speech
+    module could never load. Here we VERIFY each such parameter against the
+    checkpoint tensor (and copy it if a PyTorch version lacks the hook).
+    Returns the parameter names confirmed to hold the checkpoint values.
+    """
+    old_keys = [k for k in unexpected if k.rsplit(".", 1)[-1] in _WEIGHT_NORM_KEYS]
+    if not old_keys:
+        return []
+    tensors = _load_checkpoint_tensors(name_or_path, cache_dir, old_keys)
+    params = dict(model.named_parameters())
+    confirmed = []
+    with torch.no_grad():
+        for old in old_keys:
+            prefix, suffix = old.rsplit(".", 1)
+            new = f"{prefix}.{_WEIGHT_NORM_KEYS[suffix]}"
+            if old not in tensors or new not in params or new not in missing:
+                continue
+            src, dst = tensors[old].to(params[new].dtype), params[new]
+            if dst.shape != src.shape:
+                raise RuntimeError(f"Shape mismatch for {old} -> {new}: "
+                                   f"{tuple(src.shape)} vs {tuple(dst.shape)}")
+            if not torch.equal(dst, src):
+                dst.copy_(src)
+                logger.info("Copied checkpoint tensor %s into %s", old, new)
+            confirmed.append(new)
+    return confirmed
+
+
 def load_emotion_model(name_or_path, cache_dir=None):
     """
-    Load EmotionModel and verify that NO head weight was randomly
-    initialised. Raises RuntimeError otherwise.
+    Load EmotionModel and verify that NO weight was randomly initialised
+    (regression head or encoder). Raises RuntimeError otherwise.
     """
     model, info = EmotionModel.from_pretrained(
         name_or_path, cache_dir=cache_dir, output_loading_info=True
     )
     missing = [k for k in info.get("missing_keys", []) if "masked_spec_embed" not in k]
-    head_missing = [k for k in missing if k.startswith("classifier.")]
-    if head_missing or missing:
+    unexpected = list(info.get("unexpected_keys", []))
+    # transformers falsely reports the weight-norm params as missing; verify them.
+    restored = _restore_weight_norm(model, name_or_path, cache_dir, missing, unexpected)
+    missing = [k for k in missing if k not in restored]
+    unexpected = [k for k in unexpected
+                  if not (k.rsplit(".", 1)[-1] in _WEIGHT_NORM_KEYS and
+                          f"{k.rsplit('.', 1)[0]}.{_WEIGHT_NORM_KEYS[k.rsplit('.', 1)[1]]}" in restored)]
+    if missing:
         raise RuntimeError(
             "Speech emotion checkpoint does not match the expected architecture; "
             f"missing weights would be randomly initialised: {missing[:10]}"
@@ -110,7 +185,6 @@ def load_emotion_model(name_or_path, cache_dir=None):
             f"Expected 3 regression outputs (arousal, dominance, valence), "
             f"got num_labels={model.config.num_labels}"
         )
-    unexpected = info.get("unexpected_keys", [])
     if unexpected:
         logger.info("Ignoring unused checkpoint weights: %s", unexpected[:10])
     return model

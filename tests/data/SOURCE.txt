@@ -1,0 +1,3 @@
+librispeech_sample.flac: LibriSpeech ASR corpus (dev-clean, speaker 1272), CC BY 4.0, https://www.openslr.org/12
+Transcript: "NOR IS MISTER QUILTER'S MANNER LESS INTERESTING THAN HIS MATTER"
+Obtained via the hf-internal-testing/librispeech_asr_dummy dataset.

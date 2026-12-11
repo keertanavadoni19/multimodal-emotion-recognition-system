@@ -13,11 +13,22 @@ import threading
 
 logger = logging.getLogger(__name__)
 
-_lock = threading.Lock()
+# RLock: model construction may import modules that themselves use the registry.
+_lock = threading.RLock()
 _instances = {}
 
 
 def _get_or_create(key, factory):
+    """
+    Return the cached instance or build it with ``factory()``.
+
+    The factory runs INSIDE the lock and is responsible for importing its
+    module. Importing transformers sub-modules from two threads at once is
+    not safe: a request for the text model arriving while the speech model
+    was loading failed with "ImportError: cannot import name 'AutoTokenizer'
+    from 'transformers'" (reproduced 5/5 with concurrent first loads).
+    Doing the import under the same lock serialises all first-time loads.
+    """
     inst = _instances.get(key)
     if inst is not None:
         return inst
@@ -31,19 +42,31 @@ def _get_or_create(key, factory):
     return inst
 
 
-def get_face_detector():
+def _build_face():
     from utils.face_emotion import FaceEmotionDetector
-    return _get_or_create("face", FaceEmotionDetector)
+    return FaceEmotionDetector()
+
+
+def _build_ser():
+    from utils.speech_emotion import SpeechEmotionRecognizer
+    return SpeechEmotionRecognizer()
+
+
+def _build_text():
+    from utils.text_sentiment import TextSentimentAnalyzer
+    return TextSentimentAnalyzer()
+
+
+def get_face_detector():
+    return _get_or_create("face", _build_face)
 
 
 def get_ser_model():
-    from utils.speech_emotion import SpeechEmotionRecognizer
-    return _get_or_create("ser", SpeechEmotionRecognizer)
+    return _get_or_create("ser", _build_ser)
 
 
 def get_text_model():
-    from utils.text_sentiment import TextSentimentAnalyzer
-    return _get_or_create("text", TextSentimentAnalyzer)
+    return _get_or_create("text", _build_text)
 
 
 def is_loaded(key):
