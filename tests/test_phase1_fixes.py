@@ -4,7 +4,6 @@ import importlib
 import os
 import re
 
-import numpy as np
 import pytest
 
 import config

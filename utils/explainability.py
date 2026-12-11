@@ -67,7 +67,6 @@ from lime.lime_image import LimeImageExplainer
 from skimage.segmentation import mark_boundaries
 
 import config
-from utils.text_sentiment import TextSentimentAnalyzer
 
 logger = logging.getLogger(__name__)
 
