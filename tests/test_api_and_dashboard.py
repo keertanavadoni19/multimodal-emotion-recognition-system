@@ -218,6 +218,9 @@ def test_dashboard_speech_and_text_flow_to_results_and_report(client, media_dir,
                         content_type="multipart/form-data")
     assert r.status_code == 200, r.get_json()
     assert r.get_json()["emotion"]["emotion"] in config.UNIFIED_EMOTIONS
+    # Transcription is a separate request for the same recording
+    rec = r.get_json()["recording_id"]
+    assert client.post("/speech/transcribe", json={"recording_id": rec}).status_code == 200
 
     r = client.post("/text/analyze", json={"text": "i love this great day"})
     assert r.status_code == 200

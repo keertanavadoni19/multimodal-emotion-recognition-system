@@ -440,22 +440,36 @@ def _speech_setup(wav_path, ser_model):
     return signal, sr, bounds, labels, predict_fn, probs, class_idx, seg_labels
 
 
-def _speech_figure(signal, sr, bounds, values, title):
-    fig, ax = plt.subplots(figsize=(5.4, 2.4))
+def _speech_figure(signal, sr, bounds, values, title, value_label):
+    """
+    Two-panel speech explanation:
+      top    - waveform with each time segment shaded by its contribution
+      bottom - one bar per segment with the signed value (support / oppose)
+    """
+    values = np.asarray(values, dtype=float)
+    fig, (ax_w, ax_b) = plt.subplots(2, 1, figsize=(5.6, 3.6), sharex=True,
+                                     gridspec_kw={"height_ratios": [1.15, 1.0], "hspace": 0.12})
     fig.patch.set_facecolor(_BG)
     t = np.arange(len(signal)) / sr
     step = max(1, len(signal) // 4000)
-    max_v = max(float(np.max(np.abs(values))), 1e-9)
+    max_v = max(float(np.max(np.abs(values))), 1e-12)
     for k, v in enumerate(values):
-        ax.axvspan(bounds[k] / sr, bounds[k + 1] / sr, color=_POS if v >= 0 else _NEG,
-                   alpha=0.15 + 0.65 * abs(v) / max_v, linewidth=0)
-        ax.axvline(bounds[k] / sr, color="#888", linewidth=0.4)
-    ax.plot(t[::step], signal[::step], color="#e5e7eb", linewidth=0.4, alpha=0.45)
-    ax.set_xlim(0, len(signal) / sr)
-    ax.set_xlabel("time (s)  -  green supports, red opposes", fontsize=7)
-    ax.set_yticks([])
-    _style_axes(ax, title)
-    fig.tight_layout()
+        ax_w.axvspan(bounds[k] / sr, bounds[k + 1] / sr, color=_POS if v >= 0 else _NEG,
+                     alpha=0.1 + 0.6 * abs(v) / max_v, linewidth=0)
+        ax_w.axvline(bounds[k] / sr, color="#777", linewidth=0.4)
+    ax_w.plot(t[::step], signal[::step], color="#e5e7eb", linewidth=0.45, alpha=0.6)
+    ax_w.set_yticks([])
+    _style_axes(ax_w, title)
+
+    centers = [(bounds[k] + bounds[k + 1]) / 2 / sr for k in range(len(values))]
+    widths = [(bounds[k + 1] - bounds[k]) / sr * 0.85 for k in range(len(values))]
+    ax_b.bar(centers, values, width=widths, color=[_POS if v >= 0 else _NEG for v in values])
+    ax_b.axhline(0, color="#888", linewidth=0.6)
+    ax_b.set_ylabel(value_label, fontsize=7)
+    ax_b.set_xlabel("time (s)", fontsize=7)
+    ax_b.set_xlim(0, len(signal) / sr)
+    _style_axes(ax_b, "")
+    fig.subplots_adjust(left=0.13, right=0.98, top=0.9, bottom=0.13)
     return _fig_to_base64(fig)
 
 
@@ -478,7 +492,10 @@ def _explain_speech_shap(wav_path, ser_model):
         "segments": seg_labels,
         "shap_values": [_sig(v) for v in values],
         "top_features": _top_features(seg_labels, values),
-        "plot_base64": _speech_figure(signal, sr, bounds, values, f"SHAP: segments vs '{emotion}'"),
+        "base_value_label": "SHAP baseline (all segments silenced)",
+        "duration_sec": round(len(signal) / sr, 2),
+        "plot_base64": _speech_figure(signal, sr, bounds, values, f"SHAP: time segments vs '{emotion}'",
+                                      "SHAP value"),
     }
 
 
@@ -520,7 +537,9 @@ def _explain_speech_lime(wav_path, ser_model, num_samples=SPEECH_LIME_SAMPLES):
         "segments": seg_labels,
         "lime_weights": [_sig(w) for w in weights],
         "top_features": _top_features(seg_labels, weights),
-        "plot_base64": _speech_figure(signal, sr, bounds, weights, f"LIME: segments vs '{emotion}'"),
+        "duration_sec": round(len(signal) / sr, 2),
+        "plot_base64": _speech_figure(signal, sr, bounds, weights, f"LIME: time segments vs '{emotion}'",
+                                      "LIME weight"),
     }
 
 

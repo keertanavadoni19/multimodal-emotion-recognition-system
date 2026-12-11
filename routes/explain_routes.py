@@ -77,6 +77,18 @@ def _audio_path_or_none():
     return path if path and os.path.exists(path) else None
 
 
+def _with_voice_context(result):
+    """Attach which stored recording is being explained, and check that the
+    explained emotion is the one shown on the Speech page."""
+    voice = store.get_modality_result("voice") or {}
+    if result.get("success"):
+        result["recording_id"] = voice.get("recording_id")
+        result["audio_source"] = voice.get("source")
+        result["analysis_emotion"] = voice.get("emotion")
+        result["matches_analysis"] = voice.get("emotion") == result.get("predicted_emotion")
+    return result
+
+
 def _model_or_error(getter, name):
     try:
         return getter(), None
@@ -140,7 +152,7 @@ def explain_speech_shap():
     ser, err = _model_or_error(model_registry.get_ser_model, "speech emotion")
     if err:
         return err
-    return _respond(explain_speech_emotion_shap(path, ser), "shap_speech")
+    return _respond(_with_voice_context(explain_speech_emotion_shap(path, ser)), "shap_speech")
 
 
 @explain_bp.route("/speech/lime", methods=["POST"])
@@ -151,7 +163,7 @@ def explain_speech_lime():
     ser, err = _model_or_error(model_registry.get_ser_model, "speech emotion")
     if err:
         return err
-    return _respond(explain_speech_emotion_lime(path, ser), "lime_speech")
+    return _respond(_with_voice_context(explain_speech_emotion_lime(path, ser)), "lime_speech")
 
 
 @explain_bp.route("/available")

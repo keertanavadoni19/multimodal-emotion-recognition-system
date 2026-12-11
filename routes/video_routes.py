@@ -26,6 +26,7 @@ import config
 from utils import model_registry
 from utils.session_store import SessionStore
 from utils.speech_to_text import transcribe_audio
+from routes.speech_routes import save_voice_result
 from utils.video_processor import process_video
 
 logger = logging.getLogger(__name__)
@@ -72,15 +73,16 @@ def process_video_job(job_id, video_path):
             saved.append("face")
 
         voice = result["audio"].get("emotion") or {}
-        if voice.get("emotion"):
-            store.set_modality_result("voice", dict(voice, source="video", updated_at=time.time()))
-            store.set_modality_result("voice_audio", result["audio"].get("wav_path"))
-            saved.append("voice")
-
         transcription = result["audio"].get("transcription") or {}
-        if transcription.get("success") and transcription.get("text"):
-            store.set_modality_result("transcription", transcription["text"])
-            saved.append("transcription")
+        transcript_text = transcription.get("text") if transcription.get("success") else None
+        if voice.get("emotion"):
+            # Emotion and transcript of THIS video are stored together; a
+            # transcript is never stored next to a different clip's emotion.
+            save_voice_result(voice, result["audio"].get("wav_path"), "video",
+                              transcript_text=transcript_text)
+            saved.append("voice")
+            if transcript_text:
+                saved.append("transcription")
 
         summary["saved_for_fusion"] = saved
 

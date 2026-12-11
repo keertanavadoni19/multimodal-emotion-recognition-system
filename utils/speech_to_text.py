@@ -24,6 +24,9 @@ import speech_recognition as sr
 logger = logging.getLogger(__name__)
 
 _recognizer = sr.Recognizer()
+# recognize_google() has NO network timeout by default, so an unreachable or
+# slow endpoint could hang the request indefinitely. Fail after 15 s instead.
+_recognizer.operation_timeout = 15
 
 # NOTE: energy thresholds only affect Recognizer.listen() (live microphone).
 # Files are read in full with Recognizer.record(), so they are not needed.

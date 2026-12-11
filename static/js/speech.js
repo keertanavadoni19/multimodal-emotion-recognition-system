@@ -53,7 +53,12 @@
     const speechEmotionEmoji = document.getElementById("speechEmotionEmoji");
     const speechEmotionLabel = document.getElementById("speechEmotionLabel");
     const speechConfidenceText = document.getElementById("speechConfidenceText");
-    const speechProbabilityBars = document.getElementById("speechProbabilityBars");
+    const serModelStatus = document.getElementById("serModelStatus");
+    const analyzingText = document.getElementById("analyzingText");
+    const speechInferenceTime = document.getElementById("speechInferenceTime");
+    const transcriptionSpinner = document.getElementById("transcriptionSpinner");
+    let speechProbChart = null;
+    let currentRecordingId = null;
     const dimArousal = document.getElementById("dimArousal");
     const dimDominance = document.getElementById("dimDominance");
     const dimValence = document.getElementById("dimValence");
@@ -241,7 +246,52 @@
     }
 
     // -------------------------------------------------------------------
+    // Wav2Vec2 model status (first load can take about a minute)
+    // -------------------------------------------------------------------
+    let statusTimer = null;
+
+    function setModelBadge(status) {
+        if (!serModelStatus) return;
+        if (status.loaded) {
+            serModelStatus.textContent = "Speech model: ready";
+            serModelStatus.className = "badge bg-success";
+        } else if (status.error) {
+            serModelStatus.textContent = "Speech model error: " + status.error.slice(0, 120);
+            serModelStatus.className = "badge bg-danger text-wrap";
+        } else {
+            serModelStatus.textContent = "Speech model: loading (first time can take ~1 min)...";
+            serModelStatus.className = "badge bg-warning text-dark";
+        }
+    }
+
+    function pollModelStatus() {
+        fetch("/speech/model-status")
+            .then((res) => res.json())
+            .then((status) => {
+                setModelBadge(status);
+                if ((status.loaded || status.error) && statusTimer) {
+                    clearInterval(statusTimer);
+                    statusTimer = null;
+                }
+            })
+            .catch(() => {});
+    }
+
+    fetch("/speech/warmup", { method: "POST" })
+        .then((res) => res.json())
+        .then((status) => {
+            setModelBadge(status);
+            if (!status.loaded && !status.error) statusTimer = setInterval(pollModelStatus, 2000);
+        })
+        .catch(() => {});
+
+    // -------------------------------------------------------------------
     // Analyze recorded audio
+    //   1) POST /speech/analyze    -> Wav2Vec2 emotion (rendered immediately)
+    //   2) POST /speech/transcribe -> transcript for the SAME recording,
+    //      rendered only in the transcription card. The two never overwrite
+    //      each other, and a slow/failed transcription cannot delay or hide
+    //      the emotion result.
     // -------------------------------------------------------------------
     if (analyzeAudioBtn) {
         analyzeAudioBtn.addEventListener("click", analyzeRecording);
@@ -252,43 +302,46 @@
             showRecordError("No recording available to analyze. Please record audio first.");
             return;
         }
+        hideRecordError();
 
         analyzingSpinner.classList.remove("d-none");
+        if (analyzingText) {
+            analyzingText.textContent = serModelStatus && serModelStatus.classList.contains("bg-success")
+                ? "Running the Wav2Vec2 speech emotion model..."
+                : "Loading and running the Wav2Vec2 model (first time can take ~1 min)...";
+        }
         analyzeAudioBtn.disabled = true;
+        resetTranscriptionCard();
 
         const formData = new FormData();
-        const filename = "recording." + (recordedBlob.type.includes("webm") ? "webm" : "wav");
+        const filename = "recording." + (recordedBlob.type.includes("webm") ? "webm"
+            : recordedBlob.type.includes("ogg") ? "ogg" : "wav");
         formData.append("audio", recordedBlob, filename);
 
         fetch("/speech/analyze", { method: "POST", body: formData })
-            .then((res) => {
-                if (!res.ok) {
-                    return res.json().then((errData) => {
-                        throw new Error(errData.error || `Server returned status ${res.status}`);
-                    });
-                }
-                return res.json();
-            })
-            .then((data) => {
-                analyzingSpinner.classList.add("d-none");
-                analyzeAudioBtn.disabled = false;
-
+            .then((res) => res.json().then((data) => ({ ok: res.ok, data })))
+            .then(({ ok, data }) => {
+                if (!ok || data.error) throw new Error(data.error || "Analysis failed");
+                currentRecordingId = data.recording_id;
                 renderSpeechEmotionResult(data.emotion);
-                renderTranscriptionResult(data.transcription);
+                pollModelStatus();
+                if (data.recording_id) requestTranscription(data.recording_id);
             })
             .catch((err) => {
-                analyzingSpinner.classList.add("d-none");
-                analyzeAudioBtn.disabled = false;
                 showRecordError("Analysis request failed: " + err.message);
                 console.error("Analyze request error:", err);
+            })
+            .finally(() => {
+                analyzingSpinner.classList.add("d-none");
+                analyzeAudioBtn.disabled = false;
             });
     }
 
     // -------------------------------------------------------------------
-    // Render Speech Emotion result
+    // Render Speech Emotion result (Wav2Vec2 output only)
     // -------------------------------------------------------------------
     function renderSpeechEmotionResult(emotionData) {
-        if (!emotionData || emotionData.error) {
+        if (!emotionData || !emotionData.emotion) {
             speechEmotionEmpty.textContent = (emotionData && emotionData.error) ||
                 "Speech emotion analysis failed. Please try recording again.";
             speechEmotionEmpty.classList.remove("d-none");
@@ -301,32 +354,109 @@
 
         speechEmotionEmoji.textContent = emotionToEmoji(emotionData.emotion);
         speechEmotionLabel.textContent = capitalize(emotionData.emotion);
-        speechConfidenceText.textContent = `Confidence: ${Math.round(emotionData.confidence * 100)}%`;
+        speechConfidenceText.textContent = `Confidence: ${(emotionData.confidence * 100).toFixed(1)}%`;
+        if (speechInferenceTime) {
+            speechInferenceTime.textContent = typeof emotionData.inference_ms === "number"
+                ? `Inference: ${(emotionData.inference_ms / 1000).toFixed(2)} s for ${emotionData.duration_sec} s of audio.`
+                : "";
+        }
 
-        speechProbabilityBars.innerHTML = buildProbabilityBarsHTML(emotionData.probabilities);
+        renderSpeechProbabilityChart(emotionData.probabilities || {}, emotionData.emotion);
 
         const dims = emotionData.raw_dimensions || {};
-        dimArousal.textContent = dims.arousal !== undefined ? dims.arousal.toFixed(2) : "--";
-        dimDominance.textContent = dims.dominance !== undefined ? dims.dominance.toFixed(2) : "--";
-        dimValence.textContent = dims.valence !== undefined ? dims.valence.toFixed(2) : "--";
+        dimArousal.textContent = typeof dims.arousal === "number" ? dims.arousal.toFixed(3) : "--";
+        dimDominance.textContent = typeof dims.dominance === "number" ? dims.dominance.toFixed(3) : "--";
+        dimValence.textContent = typeof dims.valence === "number" ? dims.valence.toFixed(3) : "--";
+    }
+
+    function renderSpeechProbabilityChart(probabilities, topEmotion) {
+        const canvas = document.getElementById("speechProbChart");
+        if (!canvas || typeof Chart === "undefined") return;
+        const entries = Object.entries(probabilities).sort((a, b) => b[1] - a[1]);
+        const colors = entries.map(([e]) => (typeof CHART_COLORS !== "undefined" && CHART_COLORS[e]) || "#6366f1");
+        const data = {
+            labels: entries.map(([e]) => capitalize(e)),
+            datasets: [{
+                data: entries.map(([, p]) => +(p * 100).toFixed(1)),
+                backgroundColor: colors.map((c, i) => (entries[i][0] === topEmotion ? c : c + "99")),
+                borderColor: colors,
+                borderWidth: entries.map(([e]) => (e === topEmotion ? 2 : 0)),
+                borderRadius: 4,
+                barPercentage: 0.75,
+            }],
+        };
+        if (speechProbChart) {
+            speechProbChart.data = data;
+            speechProbChart.update();
+            return;
+        }
+        speechProbChart = new Chart(canvas.getContext("2d"), {
+            type: "bar",
+            data,
+            options: {
+                indexAxis: "y",
+                responsive: true,
+                maintainAspectRatio: false,
+                animation: { duration: 300 },
+                plugins: {
+                    legend: { display: false },
+                    tooltip: { callbacks: { label: (ctx) => `${ctx.parsed.x.toFixed(1)}%` } },
+                },
+                scales: {
+                    x: { beginAtZero: true, max: 100, ticks: { callback: (v) => v + "%" }, grid: { color: "#2a2a40" } },
+                    y: { grid: { display: false } },
+                },
+            },
+        });
     }
 
     // -------------------------------------------------------------------
-    // Render Speech-to-Text result
+    // Speech-to-Text (separate request; only touches the transcription card)
     // -------------------------------------------------------------------
+    function resetTranscriptionCard() {
+        transcriptionErrorBox.classList.add("d-none");
+        transcriptionResult.classList.add("d-none");
+        transcriptionSpinner && transcriptionSpinner.classList.add("d-none");
+        transcriptionEmpty.classList.remove("d-none");
+    }
+
+    function requestTranscription(recordingId) {
+        transcriptionEmpty.classList.add("d-none");
+        transcriptionSpinner && transcriptionSpinner.classList.remove("d-none");
+        fetch("/speech/transcribe", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ recording_id: recordingId }),
+        })
+            .then((res) => res.json().then((data) => ({ ok: res.ok, data })))
+            .then(({ ok, data }) => {
+                if (recordingId !== currentRecordingId) return; // a newer recording is shown
+                if (!ok) throw new Error(data.error || "Transcription failed");
+                renderTranscriptionResult(data.transcription);
+            })
+            .catch((err) => {
+                if (recordingId !== currentRecordingId) return;
+                renderTranscriptionResult({ success: false, error: err.message });
+            })
+            .finally(() => {
+                if (recordingId === currentRecordingId && transcriptionSpinner) {
+                    transcriptionSpinner.classList.add("d-none");
+                }
+            });
+    }
+
     function renderTranscriptionResult(transcriptionData) {
         transcriptionErrorBox.classList.add("d-none");
+        transcriptionEmpty.classList.add("d-none");
 
         if (!transcriptionData || !transcriptionData.success) {
             transcriptionResult.classList.add("d-none");
-            transcriptionEmpty.classList.add("d-none");
             transcriptionErrorBox.textContent = (transcriptionData && transcriptionData.error) ||
                 "Could not transcribe the audio.";
             transcriptionErrorBox.classList.remove("d-none");
             return;
         }
 
-        transcriptionEmpty.classList.add("d-none");
         transcriptionResult.classList.remove("d-none");
         transcriptionText.textContent = `"${transcriptionData.text}"`;
     }

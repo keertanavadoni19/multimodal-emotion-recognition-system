@@ -10,7 +10,10 @@
     <!-- ===================== RECORDING PANEL ===================== -->
     <div class="col-lg-5">
         <div class="card-panel text-center">
-            <h5 class="mb-3"><i class="bi bi-mic-fill me-2"></i>Record Your Voice</h5>
+            <h5 class="mb-2"><i class="bi bi-mic-fill me-2"></i>Record Your Voice</h5>
+            <div class="mb-3">
+                <span id="serModelStatus" class="badge bg-secondary">Speech model: checking...</span>
+            </div>
 
             <div id="recordIndicator" class="record-indicator">
                 <i class="bi bi-mic-fill"></i>
@@ -27,7 +30,7 @@
                 </button>
             </div>
 
-            <p class="text-muted small mt-3 mb-0">
+            <p class="small mt-3 mb-0 speech-note">
                 Speak clearly for at least 2-3 seconds. Recording uses your browser's
                 microphone permission.
             </p>
@@ -38,13 +41,13 @@
             <div id="playbackContainer" class="mt-4 d-none">
                 <audio id="audioPlayback" controls class="w-100 mb-3"></audio>
                 <button id="analyzeAudioBtn" class="btn btn-success w-100">
-                    <i class="bi bi-cpu-fill"></i> Analyze Emotion & Transcribe
+                    <i class="bi bi-cpu-fill"></i> Analyze Speech Emotion
                 </button>
             </div>
 
             <div id="analyzingSpinner" class="mt-4 d-none">
                 <div class="spinner-border text-info" role="status"></div>
-                <p class="text-muted small mt-2">Running Wav2Vec2 + Speech-to-Text...</p>
+                <p id="analyzingText" class="small mt-2 speech-note">Running the Wav2Vec2 speech emotion model...</p>
             </div>
         </div>
     </div>
@@ -70,11 +73,18 @@
                     </div>
                 </div>
 
-                <div id="speechProbabilityBars"></div>
+                <div class="chart-box chart-box--sm">
+                    <canvas id="speechProbChart"></canvas>
+                </div>
+                <p class="small speech-note mt-2 mb-0">
+                    Wav2Vec2 predicts arousal, dominance and valence; the 7 emotion
+                    probabilities are derived from them (prototype mapping).
+                    <span id="speechInferenceTime"></span>
+                </p>
 
                 <hr class="my-3">
 
-                <h6 class="text-muted mb-2">Raw Affective Dimensions</h6>
+                <h6 class="speech-subheading mb-2">Model output: affective dimensions (0 - 1)</h6>
                 <div class="row g-2 text-center">
                     <div class="col-4">
                         <div class="dim-box">
@@ -105,6 +115,11 @@
                 Transcription will appear here after analysis.
             </div>
 
+            <div id="transcriptionSpinner" class="text-center py-3 d-none">
+                <div class="spinner-border spinner-border-sm text-info" role="status"></div>
+                <span class="small ms-2 speech-note">Transcribing (Google Web Speech, needs internet)...</span>
+            </div>
+
             <div id="transcriptionResult" class="d-none">
                 <div class="transcription-box" id="transcriptionText"></div>
                 <a href="{{ url_for('text.text_page') }}" id="useForSentimentBtn" class="btn btn-outline-info btn-sm mt-3">
@@ -121,5 +136,6 @@
 {% endblock %}
 
 {% block extra_scripts %}
+<script src="{{ url_for('static', filename='js/charts.js') }}"></script>
 <script src="{{ url_for('static', filename='js/speech.js') }}"></script>
 {% endblock %}

@@ -64,7 +64,12 @@
         const prob = data.probability ?? data.confidence;
         const parts = [`Explaining <strong>${escapeHtml(cap(label))}</strong>`];
         if (typeof prob === "number") parts.push(`model probability ${Math.round(prob * 100)}%`);
-        if (typeof data.base_value === "number") parts.push(`SHAP base value ${data.base_value.toFixed(3)}`);
+        if (typeof data.base_value === "number") {
+            parts.push(`${escapeHtml(data.base_value_label || "SHAP base value")} ${data.base_value.toFixed(3)}`);
+        }
+        if (data.modality === "speech" && data.duration_sec) {
+            parts.push(`${data.duration_sec} s ${escapeHtml(data.audio_source || "")} recording`.replace("  ", " "));
+        }
         if (typeof data.local_fit_r2 === "number") parts.push(`LIME local fit R² ${data.local_fit_r2.toFixed(2)}`);
         if (data.num_superpixels) parts.push(`${data.num_superpixels} superpixels`);
         return parts.join(" · ");
